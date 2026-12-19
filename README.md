@@ -70,7 +70,7 @@ FEは、egressのMTUより長いIPv4のdatagramをフラグメントにし（Don
 cargo build --workspace --locked
 ```
 
-confdが読む設定ファイルはTOMLです。用途ごとの例（家庭用のDHCPとPPPoE、DS-Lite、MAP-E、EVPN）が[`examples`](examples)にあるので、写して直せます。書き方の全体は`crates/config`の説明にあります。既定値を全部埋めたlockの形（`ruster resolve`の出力）もそのまま読めます。
+confdが読む設定ファイルはTOMLです。用途ごとの例（家庭用のDHCPとPPPoE、DS-Lite、MAP-E、EVPN）が[`examples`](examples)にあるので、写して直せます。書き方は[`docs/config.md`](docs/config.md)、全部の項目は`crates/config`の説明にあります。既定値を全部埋めたlockの形（`ruster resolve`の出力）もそのまま読めます。
 
 ```toml
 [[interface]]
