@@ -1,0 +1,95 @@
+# MAP-E: IPv6だけの回線で、IPv4のアドレスをほかの契約者とポートで分け合う
+#
+# IPv6のプレフィックスをDHCPv6で委任してもらい、そこからIPv4アドレスと使えるポートを計算する。
+# NATと、IPv4の既定の経路は[map-e]が作るので、[nat]は書かない。
+#
+# 直すところ: lanとwanのmac（デバイスのMACに合わせる）、[map-e]の規則（事業者の値）、[dns]のupstream。
+# 動かすもの: ruster.targetのほかに ruster-dhcpc、ruster-kea（とKea）、ruster-unbound（とUnbound）。
+# ruster.env: RUSTER_RIBD_SOURCES="confd:1 dhcpc:5"
+
+# ruster-dhcpcが受けたプレフィックスの入り口
+[[source]]
+name = "dhcp6-wan"
+kind = "dhcpv6-client"
+
+[[interface]]
+name = "lan"
+mac = "02:00:00:00:00:01"
+ipv4 = "192.168.0.1/24"
+ipv6-from = { source = "dhcp6-wan", subnet = 1 }  # 0番の/64は[map-e]が使う
+
+[[interface]]
+name = "wan"
+mac = "02:00:00:00:00:02"
+
+# IPv6の既定の経路も、ここで受けたものを使う
+[[dhcp-client]]
+interface = "wan"
+ipv6-source = "dhcp6-wan"
+
+[map-e]
+interface = "map"
+inside = "lan"
+prefix-from = "dhcp6-wan"
+rule-ipv6 = "2001:db8::/40"
+rule-ipv4 = "192.0.2.0/24"
+ea-length = 16
+psid-offset = 6
+br = "2001:db8:ffff::1"
+
+# LANへDHCPでアドレスを配る。既定のルータとDNSは、lanのアドレスになる
+[[dhcp]]
+interface = "lan"
+pool = "192.168.0.100-192.168.0.199"
+
+# LANへRAを送る。ホストはlanの/64からIPv6アドレスを作る
+[[ra]]
+interface = "lan"
+
+# LANのDNSサーバ
+[dns]
+upstream = ["2001:db8:ffff::53"]
+
+# firewall。規則を1つでも書くと、どの規則も許さない通信は落ちる。許した通信の戻りは通る。
+# 規則が無いと、IPv6では外からLANへそのまま入れるので、消さない。
+# LANから（外へも、ルータへも）
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "icmp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "icmpv6"
+ingress = "lan"
+
+# ルータ自身（rt-default）から。DNSの問い合わせなど
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "icmp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "icmpv6"
+ingress = "rt-default"

@@ -1,0 +1,89 @@
+# 家庭用: PPPoEの回線（IPv4だけ）
+#
+# 直すところ: lanとwanのmac（デバイスのMACに合わせる）、[[pppoe]]のuserとpassword。
+# パスワードが入るので、ファイルは自分だけが読めるようにする（chmod 600）。
+# 動かすもの: ruster.targetのほかに ruster-pppoed、ruster-kea（とKea）、ruster-unbound（とUnbound）。
+# ruster.env: RUSTER_RIBD_SOURCES="confd:1 pppoed:5"
+
+# ruster-pppoedが受けた値の入り口
+[[source]]
+name = "pppoe-wan"
+kind = "pppoe"
+
+[[interface]]
+name = "lan"
+mac = "02:00:00:00:00:01"
+ipv4 = "192.168.0.1/24"
+
+[[interface]]
+name = "wan"
+mac = "02:00:00:00:00:02"
+
+# wanの上のPPPoEのセッション。MTUは1492になる
+[[interface]]
+name = "ppp"
+pppoe = { parent = "wan", source = "pppoe-wan" }
+
+[[pppoe]]
+source = "pppoe-wan"
+user = "user@isp.example"
+password = "secret"
+ipv6 = false
+default-route = true
+
+[nat]
+inside = "lan"
+outside = "ppp"
+
+# LANへDHCPでアドレスを配る。既定のルータとDNSは、lanのアドレスになる
+[[dhcp]]
+interface = "lan"
+pool = "192.168.0.100-192.168.0.199"
+
+# LANのDNSサーバ。問い合わせは、PPPoEで受けたDNSサーバへ渡す
+[dns]
+upstream-from = ["pppoe-wan"]
+
+# firewall。規則を1つでも書くと、どの規則も許さない通信は落ちる。許した通信の戻りは通る。
+# 規則が無いと、IPv6では外からLANへそのまま入れるので、消さない。
+# LANから（外へも、ルータへも）
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "icmp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "icmpv6"
+ingress = "lan"
+
+# ルータ自身（rt-default）から。DNSの問い合わせなど
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "icmp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "icmpv6"
+ingress = "rt-default"

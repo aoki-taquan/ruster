@@ -1,0 +1,90 @@
+# DS-Lite: IPv6だけの回線で、IPv4はIPv6に包んで事業者のAFTRへ送る
+#
+# NATは事業者のAFTRがするので、[nat]は書かない。
+#
+# 直すところ: lanとwanのmac（デバイスのMACに合わせる）、2001:db8:で始まるアドレス全部。
+#   tunnelのlocalはwanに書いたIPv6アドレス、remoteはAFTRのアドレス（名前では書けない）。
+#   localは設定に書いたアドレスに限るので、wanのIPv6アドレスは固定で書く。
+# 動かすもの: ruster.targetのほかに ruster-kea（とKea）、ruster-unbound（とUnbound）。
+
+[[interface]]
+name = "lan"
+mac = "02:00:00:00:00:01"
+ipv4 = "192.168.0.1/24"
+ipv6 = ["2001:db8:5::1/64"]
+
+[[interface]]
+name = "wan"
+mac = "02:00:00:00:00:02"
+ipv6 = ["2001:db8:1::2/64"]
+
+[[interface]]
+name = "dslite"
+tunnel = { local = "2001:db8:1::2", remote = "2001:db8:ff::1" }
+
+[[route]]
+prefix = "0.0.0.0/0"
+interface = "dslite"
+
+[[route]]
+prefix = "::/0"
+interface = "wan"
+via = "2001:db8:1::1"
+
+# LANへDHCPでアドレスを配る。既定のルータとDNSは、lanのアドレスになる
+[[dhcp]]
+interface = "lan"
+pool = "192.168.0.100-192.168.0.199"
+
+# LANへRAを送る。ホストはlanの/64からIPv6アドレスを作る
+[[ra]]
+interface = "lan"
+
+# LANのDNSサーバ。[nat]が無いので、答えるインターフェースをlistenに書く
+[dns]
+listen = ["lan"]
+upstream = ["2001:db8:ff::53"]
+
+# firewall。規則を1つでも書くと、どの規則も許さない通信は落ちる。許した通信の戻りは通る。
+# 規則が無いと、IPv6では外からLANへそのまま入れるので、消さない。
+# LANから（外へも、ルータへも）
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "icmp"
+ingress = "lan"
+
+[[firewall]]
+action = "accept"
+protocol = "icmpv6"
+ingress = "lan"
+
+# ルータ自身（rt-default）から。DNSの問い合わせなど
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "icmp"
+ingress = "rt-default"
+
+[[firewall]]
+action = "accept"
+protocol = "icmpv6"
+ingress = "rt-default"
