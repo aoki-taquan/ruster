@@ -16,7 +16,8 @@ use ruster_core::{
     FirewallAction, FirewallInterface, FirewallIpv4Prefix, FirewallPortRange, FirewallProtocol,
     FirewallRule, FirewallRuleId, IfId, Interface, Ipv4Address, Ipv4InIpv6Tunnel, Ipv4OriginPolicy,
     Ipv4Routes, Ipv6Fib, Ipv6Local, Ipv6Neighbor, Ipv6Route, Ipv6RouteTree, LocalIpv4Binding,
-    MacAddress, Neighbor, PortSet, PppoeSession, Route, ValidatedForwardingOwner, VlanBinding,
+    MacAddress, Nat44StaticMapping, Nat44StaticMappings, Nat44StaticMappingsError, Neighbor,
+    PortSet, PppoeSession, Route, ValidatedForwardingOwner, VlanBinding, NAT44_STATIC_MAPPINGS_MAX,
 };
 use ruster_proto::session::Store;
 use ruster_proto::sid;
@@ -97,6 +98,9 @@ pub(crate) struct Nat {
     /// The per-host limits (0 for none): public ports, and state.
     pub(crate) ports_per_host: u16,
     pub(crate) state_per_host: u16,
+    /// The static mappings (port forwarding) of UDP and of TCP.
+    pub(crate) udp_statics: Nat44StaticMappings,
+    pub(crate) tcp_statics: Nat44StaticMappings,
 }
 
 /// One forwarding route before it becomes core's.
@@ -1498,6 +1502,7 @@ pub(crate) fn build(
     let mut firewall_outside: Vec<String> = Vec::new();
     let mut icmp_errors = None;
     let mut nat_entry = None;
+    let mut nat_mappings = Vec::new();
     let read: Box<dyn Iterator<Item = (&Key, &Value)>> = if all_routes {
         Box::new(store.iter())
     } else {
@@ -1617,11 +1622,13 @@ pub(crate) fn build(
                 }
                 nat_entry = Some(nat);
             }
-            // Not built yet: refused, so that a writer does not take it for done.
-            (Key::NatMapping { vrf, index }, Value::NatMapping(_)) => {
-                return Err(format!(
-                    "nat mapping {index} in {vrf}: static mappings are not supported yet"
-                ));
+            (Key::NatMapping { vrf, index }, Value::NatMapping(mapping)) => {
+                if vrf != DEFAULT_VRF {
+                    return Err(format!(
+                        "nat mapping {index} in {vrf}: only the default VRF has NAT"
+                    ));
+                }
+                nat_mappings.push((*index, *mapping));
             }
             (
                 Key::IcmpErrors { vrf },
@@ -1730,9 +1737,12 @@ pub(crate) fn build(
     }
 
     firewall.sort_by_key(|rule| rule.id());
-    let nat = match nat_entry {
-        Some(entry) => nat(entry, &active, &bindings[0])?,
-        None => None,
+    let nat = match (nat_entry, nat_mappings.first()) {
+        (Some(entry), _) => nat(entry, &nat_mappings, &active, &bindings[0])?,
+        (None, Some((index, _))) => {
+            return Err(format!("nat mapping {index}: the tables have no nat"))
+        }
+        (None, None) => None,
     };
     // Core's routes of each VRF. With those of the build before, and no entry
     // that looks up in another VRF changed, only the change is made to them,
@@ -1962,6 +1972,7 @@ fn srv6_flavors(flavors: table::Srv6Flavors) -> ruster_core::Srv6Flavors {
 /// missing or disabled (no traffic then crosses it).
 fn nat(
     entry: &table::Nat,
+    mappings: &[(u32, table::NatMapping)],
     active: &BTreeMap<&str, (IfId, &str)>,
     bindings: &[LocalIpv4Binding],
 ) -> Result<Option<Nat>, String> {
@@ -1984,19 +1995,57 @@ fn nat(
             .map(|b| b.address)
             .ok_or_else(|| format!("nat: {} has no IPv4 address", entry.outside))?,
     };
+    let ports = match entry.ports {
+        table::NatPorts::Range { first, last } => PortSet::range(first, last),
+        table::NatPorts::Psid {
+            offset,
+            length,
+            psid,
+        } => PortSet::psid(offset, length, psid),
+    }
+    .map_err(|e| format!("nat ports: {e:?}"))?;
+    let mut statics = [Vec::new(), Vec::new()];
+    for (index, mapping) in mappings {
+        let failed = |error: &str| format!("nat mapping {index}: {error}");
+        let internal_address = Ipv4Address::from_octets(mapping.internal.octets());
+        if internal_address == public {
+            return Err(failed("the internal address is the NAT's external address"));
+        }
+        // Behind MAP-E only the ports of the port set reach the router, and only
+        // they may leave it.
+        if matches!(entry.ports, table::NatPorts::Psid { .. })
+            && !ports.contains(mapping.external_port)
+        {
+            return Err(failed("the external port is outside the port set"));
+        }
+        statics[usize::from(mapping.protocol == table::Protocol::Tcp)].push(Nat44StaticMapping {
+            internal_address,
+            internal_port: mapping.internal_port,
+            external_port: mapping.external_port,
+        });
+    }
+    let table = |list: &[Nat44StaticMapping], protocol: &str| {
+        Nat44StaticMappings::new(list).map_err(|error| match error {
+            Nat44StaticMappingsError::TooMany => {
+                format!("nat mappings: more than {NAT44_STATIC_MAPPINGS_MAX} for {protocol}")
+            }
+            Nat44StaticMappingsError::PortZero => format!("nat mappings: {protocol} port 0"),
+            Nat44StaticMappingsError::ExternalPortTwice(port) => {
+                format!("nat mappings: {protocol} port {port} is forwarded twice")
+            }
+            Nat44StaticMappingsError::InternalEndpointTwice(address, port) => format!(
+                "nat mappings: {protocol} {}:{port} has two external ports",
+                std::net::Ipv4Addr::from(address.octets())
+            ),
+        })
+    };
     Ok(Some(Nat {
         inside,
         outside,
         public,
-        ports: match entry.ports {
-            table::NatPorts::Range { first, last } => PortSet::range(first, last),
-            table::NatPorts::Psid {
-                offset,
-                length,
-                psid,
-            } => PortSet::psid(offset, length, psid),
-        }
-        .map_err(|e| format!("nat ports: {e:?}"))?,
+        ports,
+        udp_statics: table(&statics[0], "UDP")?,
+        tcp_statics: table(&statics[1], "TCP")?,
         filtering: match entry.filtering {
             table::NatFiltering::EndpointIndependent => {
                 ruster_core::Nat44Filtering::EndpointIndependent

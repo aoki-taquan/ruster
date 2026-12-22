@@ -88,6 +88,7 @@ pub mod writers {
         sid::INTERFACE,
         sid::ADDRESS,
         sid::NAT,
+        sid::NAT_MAPPING,
         sid::FIREWALL_POLICY,
         sid::ICMP_ERRORS,
         sid::FIREWALL_RULE,

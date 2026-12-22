@@ -4689,6 +4689,20 @@ impl<'a> Nat44UdpRuntime<'a> {
         &self.statics
     }
 
+    /// Whether [`Self::install_static_mappings`] would refuse `statics`: a
+    /// mapping holds the external port of one of them.
+    #[must_use]
+    pub fn static_mappings_need_flush(&self, statics: &crate::Nat44StaticMappings) -> bool {
+        statics.iter().any(|fixed| {
+            // An error other than a port outside the pool is a broken index:
+            // flushing mends it.
+            !matches!(
+                self.port_owners.owner(fixed.external_port),
+                Ok(None) | Err(PortOwnerError::PortOutOfRange)
+            )
+        })
+    }
+
     /// Puts `statics` in place of the static mappings in use. The mappings and
     /// peers the runtime holds stay. The caller puts them in again after the
     /// inside interface or the public address changes: a reconcile keeps them.
@@ -4703,12 +4717,8 @@ impl<'a> Nat44UdpRuntime<'a> {
         &mut self,
         statics: crate::Nat44StaticMappings,
     ) -> Result<(), crate::StateCarryConflict> {
-        for fixed in statics.iter() {
-            match self.port_owners.owner(fixed.external_port) {
-                Ok(None) | Err(PortOwnerError::PortOutOfRange) => {}
-                // An error here is a broken index: flushing mends it.
-                Ok(Some(_)) | Err(_) => return Err(crate::StateCarryConflict::StaticMapping),
-            }
+        if self.static_mappings_need_flush(&statics) {
+            return Err(crate::StateCarryConflict::StaticMapping);
         }
         self.statics = statics;
         // No plan made before this is committed after it.
@@ -8868,6 +8878,20 @@ impl<'a> Nat44TcpRuntime<'a> {
         &self.statics
     }
 
+    /// Whether [`Self::install_static_mappings`] would refuse `statics`: a
+    /// mapping holds the external port of one of them.
+    #[must_use]
+    pub fn static_mappings_need_flush(&self, statics: &crate::Nat44StaticMappings) -> bool {
+        statics.iter().any(|fixed| {
+            // An error other than a port outside the pool is a broken index:
+            // flushing mends it.
+            !matches!(
+                self.port_owners.owner(fixed.external_port),
+                Ok(None) | Err(PortOwnerError::PortOutOfRange)
+            )
+        })
+    }
+
     /// Puts `statics` in place of the static mappings in use. The mappings and
     /// sessions the runtime holds stay. The caller puts them in again after the
     /// inside interface or the public address changes: a reconcile keeps them.
@@ -8882,12 +8906,8 @@ impl<'a> Nat44TcpRuntime<'a> {
         &mut self,
         statics: crate::Nat44StaticMappings,
     ) -> Result<(), crate::StateCarryConflict> {
-        for fixed in statics.iter() {
-            match self.port_owners.owner(fixed.external_port) {
-                Ok(None) | Err(PortOwnerError::PortOutOfRange) => {}
-                // An error here is a broken index: flushing mends it.
-                Ok(Some(_)) | Err(_) => return Err(crate::StateCarryConflict::StaticMapping),
-            }
+        if self.static_mappings_need_flush(&statics) {
+            return Err(crate::StateCarryConflict::StaticMapping);
         }
         self.statics = statics;
         // No plan made before this is committed after it.

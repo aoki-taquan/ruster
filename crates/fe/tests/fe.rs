@@ -5504,3 +5504,215 @@ fn the_firewall_keeps_as_many_flows_as_it_was_given() {
     let (out, back) = ten_flows(small, false);
     assert!((1..=3).contains(&back), "{back} of {out} came back");
 }
+
+fn nat_mapping(
+    index: u32,
+    protocol: ruster_proto::table::Protocol,
+    internal: ([u8; 4], u16),
+    external_port: u16,
+) -> Change {
+    Change::set(
+        Key::NatMapping {
+            vrf: "default".into(),
+            index,
+        },
+        Value::NatMapping(ruster_proto::table::NatMapping {
+            protocol,
+            internal: internal.0.into(),
+            internal_port: internal.1,
+            external_port,
+        }),
+    )
+}
+
+/// One packet in at `ingress`, and what the FE sends for it.
+fn through(bench: &mut Bench, ingress: u16, frame: Vec<u8>) -> Option<ruster_io_sim::TxFrame> {
+    bench.now += 10;
+    bench.fe.io_mut().inject(IfId(ingress), frame);
+    bench.fe.step(bench.now);
+    bench.fe.io_mut().pop_tx()
+}
+
+fn ports_of(frame: &[u8]) -> (u16, u16) {
+    (
+        u16::from_be_bytes([frame[34], frame[35]]),
+        u16::from_be_bytes([frame[36], frame[37]]),
+    )
+}
+
+/// The NAT's static mappings (port forwarding): a port of the WAN address reaches
+/// an inside host from any outside endpoint, the host answers from that port, and
+/// without the mapping the port is the router's again.
+#[test]
+fn nat_forwards_a_port_of_the_wan_address_to_an_inside_host() {
+    use ruster_proto::table::Protocol;
+    const HOST: [u8; 4] = [192, 0, 2, 10];
+    const WAN: [u8; 4] = [198, 51, 100, 2];
+    const OUTSIDE: [u8; 4] = [203, 0, 113, 99];
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    bench.patch(
+        &mut neighbors,
+        &[
+            neighbor("wan", GATEWAY, GATEWAY_MAC),
+            neighbor("lan", HOST, HOST_MAC),
+        ],
+    );
+    let code = bench.patch(
+        &mut config,
+        &[
+            nat(40_000, 40_009),
+            nat_mapping(1, Protocol::Udp, (HOST, 5_353), 53),
+            nat_mapping(2, Protocol::Tcp, (HOST, 8_443), 443),
+        ],
+    );
+    assert_eq!(code, Code::CHANGED);
+
+    let dns = udp_packet(OUTSIDE, WAN, (9_000, 53));
+    let tx = through(&mut bench, 1, from_wan(&dns)).expect("forwarded to the host");
+    assert_eq!(tx.egress, IfId(0));
+    assert_eq!(&tx.bytes[30..34], &HOST);
+    assert_eq!(ports_of(&tx.bytes), (9_000, 5_353));
+    let answer = udp_packet(HOST, OUTSIDE, (5_353, 9_000));
+    let tx = through(&mut bench, 0, from_lan(&answer)).expect("the answer");
+    assert_eq!(tx.egress, IfId(1));
+    assert_eq!(&tx.bytes[26..30], &WAN);
+    assert_eq!(ports_of(&tx.bytes), (53, 9_000));
+
+    let syn = tcp_packet(OUTSIDE, WAN, (9_001, 443), 0x02);
+    let tx = through(&mut bench, 1, from_wan(&syn)).expect("forwarded to the host");
+    assert_eq!(&tx.bytes[30..34], &HOST);
+    assert_eq!(ports_of(&tx.bytes), (9_001, 8_443));
+    let syn_ack = tcp_packet(HOST, OUTSIDE, (8_443, 9_001), 0x12);
+    let tx = through(&mut bench, 0, from_lan(&syn_ack)).expect("the answer");
+    assert_eq!(&tx.bytes[26..30], &WAN);
+    assert_eq!(ports_of(&tx.bytes), (443, 9_001));
+    // UDP port 443 is not forwarded.
+    let other = udp_packet(OUTSIDE, WAN, (9_000, 443));
+    let to_host = |tx: Option<ruster_io_sim::TxFrame>| tx.is_some_and(|tx| tx.egress == IfId(0));
+    assert!(!to_host(through(&mut bench, 1, from_wan(&other))));
+
+    // Without the mapping the port is not forwarded.
+    let code = bench.patch(
+        &mut config,
+        &[Change::delete(Key::NatMapping {
+            vrf: "default".into(),
+            index: 1,
+        })],
+    );
+    assert_eq!(code, Code::CHANGED);
+    assert!(!to_host(through(&mut bench, 1, from_wan(&dns))));
+    assert!(to_host(through(&mut bench, 1, from_wan(&syn))), "TCP stays");
+}
+
+/// A forwarded port that a mapping holds: that protocol's mappings are flushed,
+/// the other protocol's stay.
+#[test]
+fn forwarding_a_port_in_use_flushes_that_protocol_s_mappings() {
+    use ruster_proto::table::Protocol;
+    const HOST: [u8; 4] = [192, 0, 2, 10];
+    const WAN: [u8; 4] = [198, 51, 100, 2];
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    bench.patch(
+        &mut neighbors,
+        &[
+            neighbor("wan", GATEWAY, GATEWAY_MAC),
+            neighbor("lan", HOST, HOST_MAC),
+        ],
+    );
+    assert_eq!(
+        bench.patch(&mut config, &[nat(40_000, 40_009)]),
+        Code::CHANGED
+    );
+    // Port preservation gives each its own port 40000.
+    let udp = udp_packet(HOST, INTERNET, (40_000, 3_478));
+    let tx = through(&mut bench, 0, from_lan(&udp)).expect("translated");
+    assert_eq!(ports_of(&tx.bytes), (40_000, 3_478));
+    let syn = tcp_packet(HOST, INTERNET, (40_000, 443), 0x02);
+    let tx = through(&mut bench, 0, from_lan(&syn)).expect("translated");
+    assert_eq!(ports_of(&tx.bytes), (40_000, 443));
+
+    let code = bench.patch(
+        &mut config,
+        &[nat_mapping(1, Protocol::Udp, (HOST, 7_777), 40_000)],
+    );
+    assert_eq!(code, Code::CHANGED);
+    let reply = udp_packet(INTERNET, WAN, (3_478, 40_000));
+    let tx = through(&mut bench, 1, from_wan(&reply)).expect("forwarded");
+    assert_eq!(ports_of(&tx.bytes), (3_478, 7_777), "the static mapping's");
+    // The host's old endpoint has another port now.
+    let tx = through(&mut bench, 0, from_lan(&udp)).expect("translated");
+    assert_ne!(ports_of(&tx.bytes).0, 40_000);
+    // The TCP mapping and its session are as they were.
+    let syn_ack = tcp_packet(INTERNET, WAN, (443, 40_000), 0x12);
+    let tx = through(&mut bench, 1, from_wan(&syn_ack)).expect("translated back");
+    assert_eq!(&tx.bytes[30..34], &HOST);
+    assert_eq!(ports_of(&tx.bytes), (443, 40_000));
+}
+
+#[test]
+fn nat_mappings_that_cannot_work_are_refused() {
+    use ruster_proto::table::Protocol;
+    const HOST: [u8; 4] = [192, 0, 2, 10];
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mapping = |index, port| nat_mapping(index, Protocol::Udp, (HOST, 5_353), port);
+    // No NAT to belong to.
+    assert_eq!(
+        bench.patch(&mut config, &[mapping(1, 53)]),
+        Code::BAD_REQUEST
+    );
+    assert_eq!(
+        bench.patch(&mut config, &[nat(40_000, 40_009)]),
+        Code::CHANGED
+    );
+    let mut elsewhere = mapping(1, 53);
+    elsewhere.key = Key::NatMapping {
+        vrf: "blue".into(),
+        index: 1,
+    };
+    for bad in [
+        vec![elsewhere],
+        // The NAT's own address.
+        vec![nat_mapping(
+            1,
+            Protocol::Udp,
+            ([198, 51, 100, 2], 5_353),
+            53,
+        )],
+        // One external port twice, and one internal endpoint twice.
+        vec![
+            mapping(1, 53),
+            nat_mapping(2, Protocol::Udp, (HOST, 54), 53),
+        ],
+        vec![mapping(1, 53), mapping(2, 54)],
+    ] {
+        assert_eq!(bench.patch(&mut config, &bad), Code::BAD_REQUEST, "{bad:?}");
+    }
+    // The same port for UDP and for TCP is two mappings.
+    let both = [
+        mapping(1, 53),
+        nat_mapping(2, Protocol::Tcp, (HOST, 5_353), 53),
+    ];
+    assert_eq!(bench.patch(&mut config, &both), Code::CHANGED);
+
+    // Behind MAP-E only the ports of the port set can be forwarded.
+    let mut psid = nat(1, 1);
+    if let Some(Value::Nat(nat)) = &mut psid.value {
+        nat.ports = ruster_proto::table::NatPorts::Psid {
+            offset: 6,
+            length: 6,
+            psid: 0x34,
+        };
+    }
+    assert_eq!(bench.patch(&mut config, &[psid]), Code::BAD_REQUEST);
+    let inside = (1 << 10) | (0x34 << 4) | 3;
+    let moved = [
+        mapping(1, inside),
+        nat_mapping(2, Protocol::Tcp, (HOST, 5_353), inside),
+    ];
+    assert_eq!(bench.patch(&mut config, &moved), Code::CHANGED);
+}
