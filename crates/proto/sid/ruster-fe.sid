@@ -235,6 +235,36 @@
       },
       {
         "namespace": "data",
+        "identifier": "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry",
+        "sid": 60163,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
+        "identifier": "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/transport-protocol",
+        "sid": 60164,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
+        "identifier": "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/internal-src-address",
+        "sid": 60165,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
+        "identifier": "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/internal-src-port/start-port-number",
+        "sid": 60166,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
+        "identifier": "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/external-src-port/start-port-number",
+        "sid": 60167,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
         "identifier": "/ruster-firewall:policy",
         "sid": 60140,
         "status": "unstable"

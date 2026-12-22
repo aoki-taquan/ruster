@@ -83,6 +83,12 @@ pub const NAT_IPV4_ID_RATE_LIMIT: u64 = 60160;
 /// The per-host limits of the NAT (`ruster-nat`).
 pub const NAT_PORTS_PER_HOST: u64 = 60161;
 pub const NAT_STATE_PER_HOST: u64 = 60162;
+/// One static mapping of the NAT (`ietf-nat` `mapping-entry`, `type` `static`).
+pub const NAT_MAPPING: u64 = 60163;
+pub const NAT_MAPPING_PROTOCOL: u64 = 60164;
+pub const NAT_MAPPING_INTERNAL_ADDRESS: u64 = 60165;
+pub const NAT_MAPPING_INTERNAL_PORT: u64 = 60166;
+pub const NAT_MAPPING_EXTERNAL_PORT: u64 = 60167;
 
 /// How the forward firewall of a VRF filters: its `filtering-type` and its outside
 /// interfaces.
@@ -338,6 +344,26 @@ pub const ALL: &[(&str, u64)] = &[
     (
         "/ietf-nat:nat/instances/instance/ruster-nat:state-per-host",
         NAT_STATE_PER_HOST,
+    ),
+    (
+        "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry",
+        NAT_MAPPING,
+    ),
+    (
+        "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/transport-protocol",
+        NAT_MAPPING_PROTOCOL,
+    ),
+    (
+        "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/internal-src-address",
+        NAT_MAPPING_INTERNAL_ADDRESS,
+    ),
+    (
+        "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/internal-src-port/start-port-number",
+        NAT_MAPPING_INTERNAL_PORT,
+    ),
+    (
+        "/ietf-nat:nat/instances/instance/mapping-table/mapping-entry/external-src-port/start-port-number",
+        NAT_MAPPING_EXTERNAL_PORT,
     ),
     ("/ruster-firewall:policy", FIREWALL_POLICY),
     ("/ruster-firewall:policy/filtering-type", FIREWALL_POLICY_FILTERING),

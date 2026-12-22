@@ -122,7 +122,7 @@ FEが作る状態（読むだけ）: 解決待ちの宛先と、その間待た�
 |---|---|
 | 送信元アドレスとポートを変換する（NAPT） | NATの種類`napt44`、外側のアドレス（`external-ip-address-pool`） |
 | ポート範囲を限ったNAPT（MAP-E） | `port-set-restrict`の`psid-offset`、`psid-len`、`psid` |
-| 外から内へのポート開放 | NATの種類`dst-nat`、静的な対応（`mapping-table`） |
+| 外から内へのポート開放（ポートの転送） | `mapping-table`の`mapping-entry`（`type`は`static`）。`transport-protocol`、中のホスト（`internal-src-address`、`internal-src-port`）、外のport（`external-src-port`）。外のアドレスはそのNATのもの |
 | IPv6のプレフィックス変換 | NATの種類`nptv6` |
 | 制限 | `port-quota`、`mapping-limits`、`connection-limits` |
 | タイマー | `policy/timers`（UDP、TCPの各段階、ICMP、フラグメント） |
