@@ -117,6 +117,11 @@
 //!   report less than the IPv6 minimum MTU. The SR domain's links are to be larger
 //!   (RFC 8754 section 5.3).
 //! - The outer packet does not go through the default VRF's forward firewall.
+//! - End.DX6 drops an inner packet to a link-local destination, and answers one
+//!   from a link-local source with Destination Unreachable (beyond scope of source
+//!   address): the SID's next hop is used as a route's would be, not as a link.
+//! - No ICMPv4 Redirect is sent for a packet a SID unwrapped, though it may leave
+//!   by the interface it came in on.
 //! - The ICMPv6 errors are rate limited and routed as the others (`crate::ipv6`).
 
 use crate::{DropReason, IfId, MacAddress, PacketLease, PacketSlot, TraceEvent, TraceSink};
@@ -502,6 +507,8 @@ pub(crate) fn receive<S: PacketSlot, T: TraceSink>(
                     egress, next_hop, ..
                 } = sid.behaviour
                 {
+                    // What follows the packet in the frame (padding) is not sent on.
+                    let _ = packet.truncate(end);
                     return Ok(Received::Forward {
                         via: Some((egress, next_hop)),
                     });
@@ -511,7 +518,10 @@ pub(crate) fn receive<S: PacketSlot, T: TraceSink>(
                         (index, sid) = following;
                         continue;
                     }
-                    None => return Ok(Received::Forward { via: None }),
+                    None => {
+                        let _ = packet.truncate(end);
+                        return Ok(Received::Forward { via: None });
+                    }
                 }
             }
         }
@@ -546,13 +556,18 @@ pub(crate) fn receive<S: PacketSlot, T: TraceSink>(
                     egress, next_hop, ..
                 } = sid.behaviour
                 {
+                    // What follows the packet in the frame (padding) is not sent on.
+                    let _ = packet.truncate(end);
                     return Ok(Received::Forward {
                         via: Some((egress, next_hop)),
                     });
                 }
                 match lookup(address(packet.bytes_mut(), ip + 24)) {
                     Some(next) => (index, sid) = next,
-                    None => return Ok(Received::Forward { via: None }),
+                    None => {
+                        let _ = packet.truncate(end);
+                        return Ok(Received::Forward { via: None });
+                    }
                 }
             }
             // End and End.X are taken above: every other behaviour unwraps.
@@ -997,6 +1012,8 @@ pub(crate) fn transmit<S: PacketSlot, T: TraceSink>(
         return Err(NotWrapped::TooBig(u16::try_from(carried).unwrap_or(0)));
     }
     let flow = flow_label(packet.bytes_mut());
+    // What follows the inner packet in the frame (padding) is not carried.
+    let _ = packet.truncate(ETHERNET + inner_len);
     if !packet.resize_front(-(overhead as isize)) {
         return Err(NotWrapped::Drop(DropReason::Srv6NoRoom));
     }

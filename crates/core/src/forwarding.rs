@@ -3919,6 +3919,7 @@ where
             }
         };
         // Every VRF runs on the outer snapshot's clock.
+        let unwrapped = vrf.is_some();
         let snapshot = match vrf {
             Some(vrf) => all_vrfs.for_vrf(vrf),
             None => all_vrfs.for_ingress(packet.ingress()),
@@ -4150,7 +4151,9 @@ where
                             // NAT, hairpin, and translated-error decisions are
                             // other variants and never get one.
                             if let PacketDecision::Ipv4(forwarding) = decision {
-                                if forwarding.egress == ingress {
+                                // Not for what a SID unwrapped: its sender is not
+                                // on the link, and the SID may name the next hop.
+                                if forwarding.egress == ingress && !unwrapped {
                                     redirect_to_better_first_hop(
                                         &*frame,
                                         snapshot,
