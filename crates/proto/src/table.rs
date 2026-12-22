@@ -161,6 +161,13 @@ pub enum Key {
         prefix: std::net::Ipv6Addr,
         len: u8,
     },
+    /// One of the FE's counts: `name` in `group` (`drop` and a reason, `firewall`
+    /// and what it counts). State the FE keeps, not configuration: no writer
+    /// writes it.
+    Counter {
+        group: String,
+        name: String,
+    },
     /// A remote address of the EVPN VNI `vni` (RFC 7432 section 9.2.2, RFC 8365):
     /// frames to it go to the VTEP of its [`Value::EvpnMac`].
     EvpnMac {
@@ -180,6 +187,15 @@ pub enum Key {
         vni: u32,
         address: IpAddr,
     },
+}
+
+/// Whether `word` can be a counter's group or name: 1 to 64 letters, digits, `-`
+/// and `_`.
+fn counter_word(word: &str) -> bool {
+    (1..=64).contains(&word.len())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// What an interface lowers the MSS of TCP connections to (`ruster-if-ip`
@@ -321,6 +337,8 @@ pub enum Value {
         packets: u64,
         bytes: u64,
     },
+    /// A count since the FE started, or what a table holds now.
+    Counter(u64),
     /// The VTEP behind which an EVPN remote address is.
     EvpnMac {
         vtep: IpAddr,
@@ -880,6 +898,7 @@ impl Key {
             Self::Srv6L2 { .. } => sid::SRV6_L2,
             Self::Srv6Evpn { .. } => sid::SRV6_EVPN,
             Self::Srv6SidCounters { .. } => sid::SRV6_SID_COUNTERS,
+            Self::Counter { .. } => sid::COUNTER,
             Self::EvpnMac { .. } => sid::EVPN_MAC,
             Self::EvpnFlood { .. } => sid::EVPN_FLOOD,
             Self::EvpnNeighbor { .. } => sid::EVPN_NEIGHBOR,
@@ -977,6 +996,11 @@ impl Change {
                     return Err(ModelError::Invalid("SID prefix"));
                 }
             }
+            Key::Counter { group, name } => {
+                if !counter_word(group) || !counter_word(name) {
+                    return Err(ModelError::Invalid("counter name"));
+                }
+            }
             Key::EvpnMac { vni, mac } => {
                 // A unicast address: a group's frames are flooded.
                 if !(1..=VXLAN_VNI_MAX).contains(vni) || mac[0] & 1 != 0 {
@@ -1039,6 +1063,7 @@ impl Change {
                         | (Key::Srv6L2 { .. }, Value::Srv6L2 { .. })
                         | (Key::Srv6Evpn { .. }, Value::Srv6Evpn { .. })
                         | (Key::Srv6SidCounters { .. }, Value::Srv6SidCounters { .. })
+                        | (Key::Counter { .. }, Value::Counter(_))
                         | (Key::EvpnMac { .. }, Value::EvpnMac { .. })
                         | (Key::EvpnFlood { .. }, Value::EvpnFlood)
                         | (Key::EvpnNeighbor { .. }, Value::EvpnNeighbor { .. })
@@ -1575,6 +1600,9 @@ pub fn encode_key(key: &Key, e: &mut Encoder<'_>) {
                 .u64(sid::SRV6_SID_COUNTERS)
                 .text(&format!("{prefix}/{len}"));
         }
+        Key::Counter { group, name } => {
+            e.array(3).u64(sid::COUNTER).text(group).text(name);
+        }
         Key::EvpnMac { vni, mac } => {
             e.array(3)
                 .u64(sid::EVPN_MAC)
@@ -1651,6 +1679,7 @@ pub fn decode_key(d: &mut Decoder<'_>) -> Result<Key, ModelError> {
         | sid::NAT_MAPPING
         | sid::BRIDGE_MAC
         | sid::BRIDGE_LEARNED
+        | sid::COUNTER
         | sid::EVPN_MAC
         | sid::EVPN_FLOOD
         | sid::EVPN_NEIGHBOR => 3,
@@ -1692,6 +1721,13 @@ pub fn decode_key(d: &mut Decoder<'_>) -> Result<Key, ModelError> {
             bridge: first,
             mac: parse_mac(d.text()?)?,
         },
+        sid::COUNTER => {
+            let name = d.text()?.to_owned();
+            if !counter_word(&first) || !counter_word(&name) {
+                return Err(ModelError::Invalid("counter name"));
+            }
+            Key::Counter { group: first, name }
+        }
         sid::EVPN_MAC | sid::EVPN_FLOOD | sid::EVPN_NEIGHBOR => {
             let vni = first
                 .parse::<u32>()
@@ -2131,6 +2167,9 @@ fn encode_value(value: &Value, e: &mut Encoder<'_>) {
                 .u64(sid::EVPN_NEIGHBOR_ROUTER - sid::EVPN_NEIGHBOR)
                 .bool(*router);
         }
+        Value::Counter(value) => {
+            e.map(1).u64(sid::COUNTER_VALUE - sid::COUNTER).u64(*value);
+        }
         Value::Srv6SidCounters { packets, bytes } => {
             e.map(2)
                 .u64(sid::SRV6_SID_PACKETS - sid::SRV6_SID_COUNTERS)
@@ -2223,6 +2262,7 @@ fn decode_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelError> {
             | sid::SRV6_L2
             | sid::SRV6_EVPN
             | sid::SRV6_SID_COUNTERS
+            | sid::COUNTER
             | sid::BRIDGE_LEARNED
             | sid::EVPN_MAC
             | sid::EVPN_FLOOD
@@ -2885,6 +2925,9 @@ pub fn entry_line(key: &Key, value: &Value) -> Option<String> {
         (Key::Srv6SidCounters { prefix, len }, Value::Srv6SidCounters { packets, bytes }) => {
             format!("srv6-sid {prefix}/{len} packets {packets} bytes {bytes}")
         }
+        (Key::Counter { group, name }, Value::Counter(value)) => {
+            format!("{group} {name} {value}")
+        }
         (Key::EvpnMac { vni, mac }, Value::EvpnMac { vtep }) => {
             format!("evpn-mac vni {vni} {} vtep {vtep}", format_mac(mac))
         }
@@ -3103,6 +3146,12 @@ fn decode_policy_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelEr
             None => false,
         };
         Value::EvpnNeighbor { mac, router }
+    } else if table == sid::COUNTER {
+        match got.remove(&sid::COUNTER_VALUE) {
+            Some(Member::Uint(value)) => Value::Counter(value),
+            Some(_) => return Err(ModelError::Invalid("value")),
+            None => return Err(ModelError::Missing("value")),
+        }
     } else if table == sid::SRV6_SID_COUNTERS {
         let mut count = |member: u64, what: &'static str| match got.remove(&member) {
             Some(Member::Uint(n)) => Ok(n),

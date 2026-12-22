@@ -276,6 +276,7 @@ impl Routes {
                 | Key::EvpnNeighbor { .. }
                 // State the FE keeps itself: no table change.
                 | Key::Srv6SidCounters { .. }
+                | Key::Counter { .. }
                 | Key::BridgeLearned { .. } => {
                     afters.push(None);
                     continue;

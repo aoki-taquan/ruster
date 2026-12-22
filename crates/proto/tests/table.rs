@@ -2165,3 +2165,64 @@ fn an_interface_s_tcp_mss_round_trips_and_is_checked() {
         assert!(decode_bytes(&with(members, f)).is_err());
     }
 }
+
+#[test]
+fn a_counter_round_trips_and_its_names_are_checked() {
+    let counter = |group: &str, name: &str, value| {
+        Change::set(
+            Key::Counter {
+                group: group.into(),
+                name: name.into(),
+            },
+            Value::Counter(value),
+        )
+    };
+    for change in [
+        counter("drop", "ROUTE_MISS", 12),
+        counter("firewall", "denied-default", 0),
+        counter("firewall", "states", u64::MAX),
+    ] {
+        assert!(change.validate().is_ok());
+        assert_eq!(round_trip(&change), change);
+    }
+    let drop = counter("drop", "ROUTE_MISS", 12);
+    assert_eq!(
+        entry_line(&drop.key, drop.value.as_ref().unwrap()).unwrap(),
+        "drop ROUTE_MISS 12"
+    );
+    // A group and a name are one word each.
+    let long = "x".repeat(65);
+    for (group, name) in [
+        ("", "a"),
+        ("a", ""),
+        ("a b", "c"),
+        ("a", "c/d"),
+        ("a", long.as_str()),
+    ] {
+        assert!(
+            counter(group, name, 1).validate().is_err(),
+            "{group:?} {name:?}"
+        );
+    }
+    let bytes = encoded(|e| {
+        e.map(1)
+            .array(3)
+            .u64(sid::COUNTER)
+            .text("drop")
+            .text("no good")
+            .map(1)
+            .u64(sid::COUNTER_VALUE - sid::COUNTER)
+            .u64(1);
+    });
+    assert!(decode_bytes(&bytes).is_err());
+    // A counter without its value.
+    let bytes = encoded(|e| {
+        e.map(1)
+            .array(3)
+            .u64(sid::COUNTER)
+            .text("drop")
+            .text("ROUTE_MISS")
+            .map(0);
+    });
+    assert!(decode_bytes(&bytes).is_err());
+}
