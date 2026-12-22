@@ -450,23 +450,11 @@ fn with_policy(prefix: &str, segments: &str, more: &str) -> Result<Config, Strin
 }
 
 #[test]
-fn a_default_vrf_policy_does_not_take_its_own_outer_packets() {
-    // The policy's prefix is the longest route for its first segment.
-    let error = with_policy("fc00:2::/32", "\"fc00:2::1\"", "").unwrap_err();
-    assert!(error.contains("holds its first segment"), "{error}");
-    let error = with_policy("::/0", "\"fc00:2::1\"", "").unwrap_err();
-    assert!(error.contains("holds its first segment"), "{error}");
-    // A longer route of the configuration leads there: taken. So is a prefix that
-    // holds the router's SIDs (they are matched before the routes).
-    let route = "\n[[route]]\nprefix = \"fc00:2::/64\"\nvia = \"fe80::2\"\ninterface = \"wan\"\n";
-    with_policy("::/0", "\"fc00:2::1\"", route).unwrap();
+fn a_default_vrf_policy_may_hold_sids_but_is_not_inside_a_next_csid_sid() {
+    // The SIDs are matched before the routes: a policy over them is taken. So is
+    // one over its own first segment (a longer route may come later).
     with_policy("fc00:1::/48", "\"fc00:2::1\"", "").unwrap();
-    // A routing protocol may bring the longer route: not said then.
-    let isis =
-        "\n[isis]\nnet = \"49.0001.0000.0000.0001.00\"\n[[isis.interface]]\nname = \"wan\"\n";
-    with_policy("::/0", "\"fc00:2::1\"", isis).unwrap();
-    // The second segment may be anywhere.
-    with_policy("fc00:3::/32", "\"fc00:2::1\", \"fc00:3::1\"", "").unwrap();
+    with_policy("::/0", "\"fc00:2::1\"", "").unwrap();
     // A policy inside a NEXT-CSID SID's prefix would never be reached.
     let csid = GOOD.replacen(
         "sid = \"fc00:1::1\"\nbehavior = \"End\"\n",
@@ -524,6 +512,13 @@ fn segments_and_next_hops_are_not_the_router_s_own() {
         1,
     );
     parse(&format!("{INTERFACES}{good}")).unwrap();
+    // A link-local next hop is a neighbor's, whatever the router has elsewhere.
+    let linked = INTERFACES.replacen(
+        "ipv4 = \"192.168.0.1/24\"",
+        "ipv4 = \"192.168.0.1/24\"\nipv6 = [\"fe80::2/64\"]",
+        1,
+    );
+    parse(&format!("{linked}{GOOD}")).unwrap();
     let named = INTERFACES.replacen("name = \"wan\"", "name = \"srv6 x\"", 1);
     let error = parse(&named).unwrap_err();
     assert!(error.contains("does not start with"), "{error}");

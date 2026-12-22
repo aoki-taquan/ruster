@@ -977,7 +977,6 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         &static_routes,
         (srv6_l2, &bridges),
         link_mtu,
-        bgp.is_some() || isis.is_some() || ospf6.is_some(),
     )?;
     crate::bgp::check_evpn(
         bgp.as_ref(),

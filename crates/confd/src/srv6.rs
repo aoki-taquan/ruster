@@ -25,6 +25,9 @@
 //! on that link get no answer when they look for a SID there (the SIDs are no
 //! addresses). Routes that come later from a routing protocol or `ruster route` are
 //! not checked against the SIDs: one inside a NEXT-CSID SID's prefix is not used.
+//! A default-VRF policy whose own prefix is the longest route to its first segment
+//! is taken (a longer route may come later); until one comes, its packets are
+//! dropped and counted as having no route.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr};
@@ -79,7 +82,14 @@ fn not_own(
     so_far: &Srv6,
 ) -> Result<(), String> {
     for segment in segments {
-        if own.contains(segment) || so_far.sids.iter().any(|(sid, _)| sid == segment) {
+        let sid = so_far.sids.iter().any(|(sid, local)| match local {
+            Srv6Local::End { flavors } | Srv6Local::EndX { flavors, .. } => {
+                ruster_proto::table::network(IpAddr::V6(*segment), sid_len(flavors))
+                    == IpAddr::V6(*sid)
+            }
+            _ => sid == segment,
+        });
+        if own.contains(segment) || sid {
             return Err(format!(
                 "{at}: segment {segment} is an address or a SID of the router's own"
             ));
@@ -103,7 +113,6 @@ pub(crate) fn check(
     static_routes: &[StaticRoute],
     (l2, bridges): (Vec<L2Entry>, &[crate::bridge::Bridge]),
     link_mtu: u16,
-    learns_routes: bool,
 ) -> Result<Srv6, String> {
     if lock.len() > 1 {
         return Err("srv6: give it once".to_owned());
@@ -285,7 +294,9 @@ pub(crate) fn check(
                     .ok()
                     .filter(|a| !a.is_unspecified() && !a.is_multicast() && !a.is_loopback())
                     .ok_or_else(|| format!("{at}: next-hop must be a unicast IPv6 address"))?;
-                if own.contains(&next_hop) {
+                // A link-local address is a neighbor's on its own link, whatever
+                // the router has on another.
+                if own.contains(&next_hop) && !next_hop.is_unicast_link_local() {
                     return Err(format!("{at}: next-hop is an address of the router's"));
                 }
                 Srv6Local::EndX {
@@ -316,7 +327,7 @@ pub(crate) fn check(
                         !v6.is_unspecified()
                             && !v6.is_multicast()
                             && !v6.is_loopback()
-                            && !own.contains(&v6)
+                            && (v6.is_unicast_link_local() || !own.contains(&v6))
                     }
                 };
                 match (dx, next_hop.parse::<IpAddr>()) {
@@ -417,24 +428,6 @@ pub(crate) fn check(
             })
             .collect::<Result<Vec<_>, _>>()?;
         not_own(&at, &segments, &own, &out)?;
-        // The outer packets are routed in the default VRF, to the first segment: if
-        // the policy's own prefix is the longest route for it, they have no way out.
-        // A routing protocol may bring a longer route, so this is said only without
-        // one.
-        if entry.vrf == DEFAULT_VRF && !learns_routes {
-            let first = IpAddr::V6(segments[0]);
-            let holds =
-                |p: IpAddr, l: u8| p.is_ipv6() && ruster_proto::table::network(first, l) == p;
-            let longer = taken
-                .iter()
-                .any(|(vrf, p, l)| vrf == DEFAULT_VRF && *l > len && holds(*p, *l));
-            if holds(prefix, len) && !longer {
-                return Err(format!(
-                    "{at}: its prefix holds its first segment {first}, and no longer \
-                     route leads there"
-                ));
-            }
-        }
         out.policies.push((
             entry.vrf.clone(),
             prefix,
