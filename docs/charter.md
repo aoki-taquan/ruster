@@ -36,8 +36,10 @@ rusterで何を作り、何を作らないかを決める文書です。作業�
 この一覧が、rusterが作るものの全部。足すときはownerがこの一覧を書き換える。
 
 - FE:
-  - IPv4とIPv6の転送、VRF、VLAN
-  - NAT（NAT44、MAP-Eのポートの範囲を使うNAPT）、状態を持つfirewall
+  - IPv4とIPv6の転送、VRF、VLAN。1500を超えるMTU（ジャンボフレーム）
+  - NAT（NAT44、MAP-Eのポートの範囲を使うNAPT、外から中のホストへ通す静的な対応（ポートの転送））、
+    状態を持つfirewall（SRv6のポリシーから出た通信と、SIDが外した戻りを同じ通信として扱うことを含む）
+  - 転送するTCPのMSSの書き換え（MTUが小さくなる回線に合わせる）
   - フラグメント処理、ICMPとICMPv6のエラー生成
   - トンネル（MAP-E、DS-Lite）のカプセル化、PPPoEのカプセル化
   - L2のブリッジ（MACアドレスの学習、フラッディング、エージング）と、ルーティングとのつなぎ（IRB）
@@ -48,18 +50,21 @@ rusterで何を作り、何を作らないかを決める文書です。作業�
   - SRv6（RFC 8754のSRH。RFC 8986のEnd、End.X、End.DX2、End.DX4、End.DX6、End.DT4、End.DT6、End.DT46、
     H.Encaps、H.Encaps.Red、H.Encaps.L2、H.Encaps.L2.Red、PSP、USP、USD。RFC 9800の圧縮したSID（NEXT-CSID））
   - ルータ宛て通信の分類と流量制限、kernelへの受け渡し（TUN）
+  - 運用で見るための数: firewallの数と、落とした理由ごとの数を、状態としてCLIから見せること
 - CE: 設定管理（`ruster-confd`）、経路の選択（`ruster-ribd`。SRv6の経路と、EVPNの遠くのMACとフラッディングの相手も、
   送り手から受ける）、ARPとND（`ruster-neighd`）。
 - FEをいろいろな環境で動かすためのI/O層（AF_XDP、AF_PACKET、sim）。
 - FEとCEをつなぐ小さなメッセージ形式と、それを読み書きするライブラリ。
-- 設定ファイルを検証してCEの各プロセスへ反映するCLI。
+- 設定ファイルを検証してCEの各プロセスへ反映するCLI。反映の前の差分には消えるNATの通信も出し、
+  候補の確認にはFE、ribd、neighdも加わる。
 - ルータ箱としての組み立て:
   - 運用者が書く全体の設定。FEの表（CORECONF）とは別の形で、CEの各コンポーネントの設定も含む。
     FEの表を書くのはCEのプロセスだけで、運用者が直接書くことはない。
   - 既製のソフト（経路デーモンのFRRとbird-rs、DHCPのサーバのKea、DNSのサーバのUnbound）とrusterをつなぐ橋渡し役。ソフトごとに一つ置き、
     全体の設定から自分の担当の部分を読んで相手のソフトの設定に変え、相手から得た値をCEのプロセスへ渡す。
     FRRで使うプロトコルは、BGP、IS-IS、OSPF（v2とv3）。bird-rsで使うのは、BGP、EVPN、IS-IS、OSPF（v2とv3）
-    （`ruster-bird`）。どちらの経路デーモンを使うかは、運用者が全体の設定で選ぶ。
+    （`ruster-bird`）。どちらの経路デーモンを使うかは、運用者が全体の設定で選ぶ。BGPはVRFごとにも動かせる。
+  - 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。どちらも形はownerが決めてから作る。
   - 自作する制御: PPPoEの制御（Discovery、LCP、認証、IPCP、IPv6CP）、WAN側のDHCPクライアント
     （DHCPv4、DHCPv6とプレフィックスの委任）、LANへのRA。
 
@@ -83,8 +88,9 @@ rusterで何を作り、何を作らないかを決める文書です。作業�
 
 ## 今の段階
 
-FEとCEの基本（上の一覧の、ルータ箱としての組み立てより前の項目）は、2026-11-09にそろった。
-次はルータ箱としての組み立て。順番は[`design/implementation-plan.md`](design/implementation-plan.md)に従う。
+2026-12-22より前に一覧にあったものは、2026-11-10にそろった。2026-12-22に足したもの（ジャンボフレーム、
+ポートの転送、MSSの書き換え、SRv6とfirewallの対、運用で見るための数、差分と候補の確認の拡充、VRFごとのBGP、
+外からのAPIと数の出し方）を作っている。順番は[`design/implementation-plan.md`](design/implementation-plan.md)に従う。
 
 ## 作業を選ぶ基準
 
