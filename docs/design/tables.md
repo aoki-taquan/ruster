@@ -232,7 +232,7 @@ FEが起動し直すと0から。
 | グループ | 名前 | 出るもの |
 |---|---|---|
 | `drop` | 転送が捨てた理由（`ROUTE_MISS`、`FIREWALL_DEFAULT_DENIED`など） | 0でないものだけ |
-| `fe-drop` | 転送の外でFEが捨てたもの（`to-kernel`、`from-kernel`、`handed-to-owner`、`fragmentation`、`overlay`など）。ブリッジが捨てた数は入らない | 0でないものだけ |
+| `fe-drop` | 転送の外でFEが捨てたもの（`to-kernel`、`from-kernel`、`handed-to-owner`、`fragmentation`、`overlay`、`bridge-member-too-big`など）。ブリッジごとの捨てた数は入らない | 0でないものだけ |
 | `firewall` | 通した数（`allowed-new`、`allowed-established`）、止めた数（`denied-by-rule`、`denied-default`、`invalid-packets`、`state-full`）、追っている通信（`states`は片付け前の期限切れも含む。`states-capacity`、`states-expired`、`states-revoked`） | 規則がある間は全部（0も）。規則が初めて入ったときから数える |
 
 ## 通知

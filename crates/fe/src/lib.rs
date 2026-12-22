@@ -240,6 +240,9 @@ pub struct FeCounters {
     /// underlying interface that cannot carry them. One dropped while the next hop
     /// toward the remote end is being asked for is not counted here.
     pub overlay_too_big: u64,
+    /// Copies of flooded frames, and frames the router made, not sent to a bridge
+    /// member because they are longer than its MTU.
+    pub bridge_member_too_big: u64,
     pub overlay_dropped: u64,
 }
 
@@ -885,6 +888,7 @@ impl Counts {
             ("fragmentation", fe.fragmentation_dropped),
             ("generated", fe.generated_dropped),
             ("overlay-too-big", fe.overlay_too_big),
+            ("bridge-member-too-big", fe.bridge_member_too_big),
             ("overlay", fe.overlay_dropped),
         ];
         counts.extend(
@@ -1922,6 +1926,7 @@ where
         self.counters.dropped += report.dropped as u64;
         self.counters.arp_to_control_dropped += trace.overflow;
         self.counters.overlay_too_big += trace.overlay_too_big;
+        self.counters.bridge_member_too_big += trace.member_too_big;
         self.counters.overlay_dropped += trace.overlay_dropped;
         self.counters.from_kernel_dropped += from_kernel.dropped;
         for (egress, frame) in from_kernel.to_kernel {
@@ -2104,6 +2109,7 @@ where
     /// toward an overlay's remote end that were missing.
     fn after_members(&mut self, mut trace: FeTrace) {
         self.counters.overlay_too_big += trace.overlay_too_big;
+        self.counters.bridge_member_too_big += trace.member_too_big;
         self.counters.overlay_dropped += trace.overlay_dropped;
         // The next hops toward the remote ends are in use: the neighbor process
         // keeps them fresh.
@@ -2627,6 +2633,10 @@ impl<'f, 't, B: GeneratedPacketIo> Members<'f, 't, B> {
     /// when it has none, but for a VXLAN interface: its VTEPs may all come from
     /// EVPN, and before they do there is no one to send to).
     fn send_counted(&mut self, member: IfId, vtep: Option<IpAddr>, frame: &[u8]) -> (bool, u64) {
+        if !self.outer.member_carries(member, frame.len()) {
+            self.trace.member_too_big += 1;
+            return (false, 1);
+        }
         let Some(overlay) = self.outer.overlay(member) else {
             let sent = send_member(self.io, self.vlans, member, frame);
             return (sent, u64::from(!sent));
@@ -2952,6 +2962,7 @@ struct FeTrace {
     /// Frames bridged to an overlay dropped for their length, and for any other
     /// reason.
     overlay_too_big: u64,
+    member_too_big: u64,
     overlay_dropped: u64,
     /// The packets and bytes of each SRv6 SID, by its index in the tables.
     srv6: Vec<(u64, u64)>,
@@ -3024,6 +3035,7 @@ impl FeTrace {
         self.used.clear();
         self.overflow = 0;
         self.overlay_too_big = 0;
+        self.member_too_big = 0;
         self.overlay_dropped = 0;
         self.srv6.clear();
     }
