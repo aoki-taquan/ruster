@@ -102,6 +102,20 @@ fn a_session_without_an_address_has_no_address_or_route() {
     );
 }
 
+/// confd refuses a session interface under the IPv6 minimum MTU, and with it
+/// everything sent together: such a session is written as down.
+#[test]
+fn a_session_with_too_small_an_mtu_is_written_as_down() {
+    let mut session = up(Some(Ipv4Addr::new(198, 51, 100, 2)));
+    session.mtu = 1279;
+    let changes = source_values("pppoe-wan", Some(&session));
+    assert!(changes.iter().all(|c| c.value.is_none()), "{changes:?}");
+    assert_eq!(changes, source_values("pppoe-wan", None));
+    session.mtu = 1280;
+    let changes = source_values("pppoe-wan", Some(&session));
+    assert!(changes.iter().any(|c| c.value.is_some()));
+}
+
 #[test]
 fn the_ipcp_dns_servers_go_to_the_source() {
     let mut session = up(Some(Ipv4Addr::new(198, 51, 100, 2)));

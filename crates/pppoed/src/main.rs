@@ -231,12 +231,13 @@ impl Daemon {
     fn handle(&mut self, index: usize, output: Output) {
         let (entry, session) = &self.sessions[index];
         let interface = session.settings().interface.clone();
-        let mut stdout = std::io::stdout().lock();
-        for event in &output.events {
-            let _ = writeln!(stdout, "{}", line(&entry.source, event));
+        if !output.events.is_empty() {
+            let mut stdout = std::io::stdout().lock();
+            for event in &output.events {
+                let _ = writeln!(stdout, "{}", line(&entry.source, event));
+            }
+            let _ = stdout.flush();
         }
-        let _ = stdout.flush();
-        drop(stdout);
         if !output.events.is_empty() {
             let entry = entry.clone();
             let up = session.up().cloned();
@@ -269,7 +270,9 @@ impl Daemon {
             if !entry.default_route {
                 continue;
             }
-            let route = writer::default_route(&entry.vrf, &entry.interface, session.up());
+            // Not through a session confd does not take ([`writer::source_values`]).
+            let up = session.up().filter(|up| up.mtu >= writer::IPV6_MIN_MTU);
+            let route = writer::default_route(&entry.vrf, &entry.interface, up);
             if route.value.is_some() {
                 want.entry(route.key.clone()).or_insert(route);
             }
@@ -320,7 +323,13 @@ impl Daemon {
             }
         }
         // The values of a session that stopped, unless a new one has its source.
-        for (entry, _) in old {
+        for (entry, mut session) in old {
+            // The AC is told. If the FE no longer has the parent's punt class (the
+            // session went with its interface), the PADT does not get out, and the
+            // AC notices by its own echoes.
+            let mut output = Output::default();
+            session.stop(&mut output);
+            self.send(&session.settings().interface.clone(), &output);
             if !self.sessions.iter().any(|(e, _)| e.source == entry.source) {
                 self.write(&entry, None);
             }
@@ -349,6 +358,13 @@ impl Daemon {
                 eprintln!("ruster-pppoed: {name}: refused: {reason}");
             }
         }
+        // The writer of a source no session names goes once confd has closed its
+        // socket (its values were deleted before that): it would try to connect
+        // for ever.
+        let sessions = &self.sessions;
+        self.sources.retain(|name, writer| {
+            writer.connected() || sessions.iter().any(|(e, _)| e.source == *name)
+        });
         (busy, wake)
     }
 

@@ -23,6 +23,9 @@ pub use ruster_proto::writer::Writer;
 
 use crate::session::SessionUp;
 
+/// The least MTU of a session confd takes (its `IPV6_MIN_MTU`; RFC 8200 section 5).
+pub const IPV6_MIN_MTU: u16 = 1_280;
+
 /// How long a value sent to confd lasts, in seconds.
 pub const LIFETIME: u32 = 60;
 /// How often the values are sent to confd again.
@@ -39,7 +42,9 @@ pub fn source_values(source: &str, up: Option<&SessionUp>) -> Vec<Change> {
     let dns = Key::SourceDns {
         source: source.to_owned(),
     };
-    let Some(up) = up else {
+    // A session whose MTU is under the least an IPv6 link carries is not handed to
+    // confd (it refuses such a session interface): as if it were down.
+    let Some(up) = up.filter(|up| up.mtu >= IPV6_MIN_MTU) else {
         return vec![
             Change::delete(session),
             Change::delete(address),
