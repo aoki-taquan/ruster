@@ -151,6 +151,7 @@ const AGING_PER_STEP: usize = 256;
 /// The largest frame accepted from the punt socket, a TAP device or the kernel
 /// (Ethernet with a payload of the largest MTU and a VLAN tag, plus the punt
 /// header).
+const _: () = assert!(ruster_core::MAX_MTU == ruster_proto::table::MAX_MTU);
 const PUNT_MAX: usize = ruster_core::MAX_MTU as usize + 22 + 300;
 const ETHERNET_HEADER: usize = 14;
 const ETHERTYPE_ARP: [u8; 2] = [0x08, 0x06];

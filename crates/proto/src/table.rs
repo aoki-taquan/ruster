@@ -46,6 +46,8 @@ use crate::sid;
 
 /// The smallest IPv4 MTU (RFC 791, the `ietf-ip` range).
 pub const MIN_MTU: u16 = 68;
+/// The largest MTU of an interface: what the FE's buffers for whole frames hold.
+pub const MAX_MTU: u16 = 9_216;
 
 /// The key of one entry: which table, and which row.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1072,7 +1074,7 @@ impl Change {
                     return Err(ModelError::WrongTable);
                 }
                 match value {
-                    Value::Interface { mtu, .. } if *mtu < MIN_MTU => {
+                    Value::Interface { mtu, .. } if !(MIN_MTU..=MAX_MTU).contains(mtu) => {
                         return Err(ModelError::Invalid("mtu"));
                     }
                     Value::Interface {

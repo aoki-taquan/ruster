@@ -10,8 +10,8 @@ use ruster_proto::table::DEFAULT_VRF;
 use crate::{
     Dhcp, Dns, FirewallOutside, FirewallRule, Interface, Kind, Lock, MapE, Nat, Pppoe, Route,
     Source, Target, B4_ADDRESS, DHCP_LEASE_TIME, DHCP_PUNT_BURST, DHCP_PUNT_RATE, FILTERING,
-    ICMP_ERRORS, MTU, NAT_PORTS, PPPOE_ECHO_FAILURES, PPPOE_ECHO_INTERVAL, PPPOE_OVERHEAD,
-    PSID_OFFSET, SOURCE_KINDS, TUNNEL_MAC, TUNNEL_MTU, VERSION, VLAN_OVERHEAD,
+    ICMP_ERRORS, MTU, NAT_PORTS, PPPOE_ECHO_FAILURES, PPPOE_ECHO_INTERVAL, PPPOE_MTU,
+    PPPOE_OVERHEAD, PSID_OFFSET, SOURCE_KINDS, TUNNEL_MAC, TUNNEL_MTU, VERSION, VLAN_OVERHEAD,
 };
 
 #[derive(Deserialize)]
@@ -435,7 +435,10 @@ pub fn resolve(text: &str) -> Result<Lock, String> {
                     .find(|i| {
                         i.name == *parent && matches!(i.kind, Kind::Port | Kind::Vlan { .. })
                     })
-                    .map(|i| (i.mac.clone(), i.mtu.saturating_sub(PPPOE_OVERHEAD)))
+                    .map(|i| {
+                        let mtu = i.mtu.saturating_sub(PPPOE_OVERHEAD).min(PPPOE_MTU);
+                        (i.mac.clone(), mtu)
+                    })
                     .ok_or_else(|| {
                         format!("{at}: PPPoE parent {parent:?} must be a port or VLAN given before it")
                     }),

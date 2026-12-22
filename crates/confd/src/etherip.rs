@@ -32,10 +32,6 @@ pub struct EtherIp {
     pub remote: IpAddr,
 }
 
-/// The most the FE takes on a link (frames of up to 1514 bytes): the largest MTU
-/// the outer packets of a tunnel bridge member can have.
-pub(crate) const LINK_MTU: u16 = 1_500;
-
 pub(crate) fn unicast(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(a) => {

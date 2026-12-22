@@ -31,7 +31,7 @@
 //! - RFC 6333 section 5 (DS-Lite B4): a `tunnel` interface sends IPv4 inside IPv6
 //!   from `local`, which must be one of the router's IPv6 addresses in the default
 //!   VRF, to the AFTR at `remote`; the outer packets are routed in the default VRF.
-//!   Its MTU is at most 1460 (1500 less the IPv6 header), and at run time at most
+//!   Its MTU is at most 1460 (1500 less the IPv6 header, whatever the link), and at run time at most
 //!   what the link below carries less 40, so the outer packets are not fragmented
 //!   (RFC 6333 5.3 lets the B4 fragment them instead). The B4's own IPv4 address
 //!   (section 5.7) is the lock form's to give (`ruster_config`).
@@ -104,8 +104,9 @@ use crate::{Config, InterfaceConfig, RouteTarget, StaticRoute};
 const MIN_MTU: u16 = ruster_proto::table::MIN_MTU;
 /// The least MTU of a link that carries IPv6.
 const IPV6_MIN_MTU: u16 = 1_280;
-/// The FE takes Ethernet frames of up to 1514 bytes.
-const MAX_MTU: u16 = 1_500;
+const MAX_MTU: u16 = ruster_config::MAX_MTU;
+/// A tunnel's packets go out with a 40-byte IPv6 header, on links of the usual MTU.
+const TUNNEL_MAX_MTU: u16 = ruster_config::MTU - 40;
 /// The name rules give the router itself (the default VRF's kernel interface).
 const ROUTER_INTERFACE: &str = "rt-default";
 
@@ -398,8 +399,8 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         // 8 bytes of PPPoE header on the parent's link.
         let max_mtu = match (&vlan, &tunnel, &pppoe) {
             (Some((_, _, parent_mtu)), _, _) => parent_mtu - 4,
-            (_, Some(_), _) => MAX_MTU - 40,
-            (_, _, Some((_, _, parent_mtu))) => parent_mtu - 8,
+            (_, Some(_), _) => TUNNEL_MAX_MTU,
+            (_, _, Some((_, _, parent_mtu))) => (parent_mtu - 8).min(ruster_config::PPPOE_MTU),
             _ => MAX_MTU,
         };
         let mtu = entry.mtu;
@@ -1010,8 +1011,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
             })
             .map(|i| i.mtu)
             .max()
-            .unwrap_or(crate::etherip::LINK_MTU)
-            .min(crate::etherip::LINK_MTU)
+            .unwrap_or(ruster_config::MTU)
     };
     let link_mtu = link_mtu_in(DEFAULT_VRF);
     let bridges = crate::bridge::check(bridges, &interfaces)?;
@@ -1409,8 +1409,8 @@ pub(crate) fn map_e(
     let interface_id = (u128::from(u32::from(ipv4)) << 16) | u128::from(psid);
     let local = Ipv6Addr::from(upper | interface_id);
     let mtu = entry.mtu;
-    if !(MIN_MTU..=MAX_MTU - 40).contains(&mtu) {
-        return Err(format!("{at}: mtu must be {MIN_MTU} to {}", MAX_MTU - 40));
+    if !(MIN_MTU..=TUNNEL_MAX_MTU).contains(&mtu) {
+        return Err(format!("{at}: mtu must be {MIN_MTU} to {}", TUNNEL_MAX_MTU));
     }
     if let Some(seen) = seen {
         if seen.names.contains(&entry.interface) {

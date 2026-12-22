@@ -661,9 +661,12 @@ pub const BRIDGE_AGING_TIME: u32 = 300;
 /// The most addresses a bridge learns.
 pub const BRIDGE_MAX_LEARNED: u32 = 4_096;
 
-/// The MTU of an interface that names none, and the most the FE takes (frames of
-/// up to 1514 bytes).
+/// The MTU of an interface that names none.
 pub const MTU: u16 = 1_500;
+/// The largest MTU of an interface.
+pub const MAX_MTU: u16 = ruster_proto::table::MAX_MTU;
+/// The largest MTU of a PPPoE session (RFC 2516 section 7), whatever its parent's.
+pub const PPPOE_MTU: u16 = 1_492;
 /// What a VLAN tag takes from the parent's MTU.
 pub const VLAN_OVERHEAD: u16 = 4;
 /// What the PPPoE header takes from the parent's MTU (RFC 2516).

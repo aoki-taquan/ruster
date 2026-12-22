@@ -118,6 +118,7 @@ FEとCEの基本:
 | MAP-Eのポートの範囲 | core `port_set.rs`、confd `file.rs` | netns `map-e`、`map-e-pppoe`、`map-e-pd` |
 | ポートの転送（NATの固定の対応） | core `nat44_static.rs`、`nat44.rs`、fe `build.rs`、`nat.rs`、confd `file.rs`、`delegated.rs` | io-sim `nat44_udp`、`nat44_tcp`、`nat44_hairpin`、`nat44_icmpv4_errors`、`nat44_filtering`の固定の対応の試験。fe `fe.rs`。confd `file.rs`、`pppoe.rs`、`delegated.rs`。netns `nat`、`map-e` |
 | TCPのMSSの書き換え | core `tcp_mss.rs`、fe `build.rs`、confd `file.rs` | core `tcp_mss.rs`の試験。io-sim `tcp_mss`、`nat44_tcp`の`the_mss_of_a_translated_syn_and_syn_ack_is_lowered_with_a_right_checksum`。fe `fe.rs`の`an_interface_s_tcp_mss_lowers_the_mss_of_connections_through_it`、`a_second_worker_hands_over_what_gets_its_mss_lowered`。confd `file.rs`。netns `pppoe-nat`、`map-e` |
+| ジャンボフレーム（MTUは9216まで。AF_XDPは3826まで） | proto `table.rs`（`MAX_MTU`）、confd `file.rs`、`kernel.rs`、fe `lib.rs`（`fits_the_ports`）、`fragments.rs`、`bin/ruster-fe/af_packet.rs` | confd `file.rs`の`an_interface_may_have_a_jumbo_mtu`、`isis_ospf.rs`の`the_kernel_devices_have_the_mtu_of_their_interfaces`。fe `bridge.rs`の`an_mtu_its_port_cannot_carry_is_refused`、`fe.rs`の`the_router_s_own_traffic_is_as_large_as_its_largest_link_carries`。netns `jumbo` |
 | `ruster show`の数（捨てた理由ごと、firewall） | proto `table.rs`（`Counter`）、fe `lib.rs`（`DropCounts`、`Counts`）、`firewall.rs` | proto `tests/table.rs`の`a_counter_round_trips_and_its_names_are_checked`。fe `fe.rs`の`dropped_packets_are_counted_by_reason_and_shown`、`the_counts_of_every_worker_are_shown_as_one`、`the_firewall_s_counts_are_shown_while_it_has_rules`。netns `nat` |
 | 状態を持つfirewall | core `firewall.rs`、`firewall6.rs` | io-sim `stateful_firewall`、`firewall_ipv6`。netns `firewall6`、`dslite-firewall6`、`vrf-firewall`、`nat` |
 | フラグメント | core `ipv4_fragmentation.rs` | io-sim `ipv4_fragmentation*`、`nat_frag`。netns `vlan`、`nat`、`pppoe`、`pppoe-nat`、`dslite` |
@@ -167,10 +168,11 @@ netnsの試験は29本で、全部をAF_XDPとAF_PACKETの両方で回す（`scr
 charterの「作るもの」のうち、まだ無いもの。次の順に作る。家庭や拠点の回線ですぐ要るものが先、
 形を決める必要があるものが後。
 
-1. ジャンボフレーム（1500を超えるMTU）。
-2. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
-3. VRFごとのBGP。
-4. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
+1. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
+2. VRFごとのBGP。
+3. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
+4. AF_XDPで3826を超えるMTU。UMEMの1区画（4096バイト）に入らないフレームを運ぶには、複数の区画に
+   またがる受け渡しか大きい区画が要り、unsafeの部分を作り直すことになる。
 
 FRRからFPMでSRv6の経路（`seg6local`と`seg6`のencap）を受けることは、charterに無く、作らない。
 
