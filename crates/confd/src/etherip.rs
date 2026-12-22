@@ -63,7 +63,10 @@ pub(crate) fn given(interfaces: &[InterfaceConfig], local: IpAddr) -> bool {
 /// Whether `local` is an address given to an interface of VRF `vrf`.
 pub(crate) fn given_in(interfaces: &[InterfaceConfig], vrf: &str, local: IpAddr) -> bool {
     interfaces.iter().any(|i| {
+        // One that is disabled, or a tunnel's, sends and takes nothing itself.
         i.vrf == vrf
+            && i.enabled
+            && i.tunnel.is_none()
             && match local {
                 IpAddr::V4(a) => i.ipv4.is_some_and(|(own, _)| own == a),
                 IpAddr::V6(a) => i.ipv6.iter().any(|&(own, _)| own == a),
