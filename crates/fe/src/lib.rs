@@ -1404,11 +1404,15 @@ where
             .position(|&kernel| kernel == egress);
         // From the kernel itself: by its kind, as no interface names it.
         let class = punt_table::built_in(local::kind(packet));
-        if self.admit_to_kernel(class, vrf, now_ms) && self.write_kernel(egress, frame) {
+        if !self.admit_to_kernel(class, vrf, now_ms) {
+            self.counters.to_kernel_dropped += 1;
+        } else if self.write_kernel(egress, frame) {
             self.counters.to_kernel += 1;
             self.limits.handed(class);
         } else {
+            // Admitted, but the kernel's pipe did not take it.
             self.counters.to_kernel_dropped += 1;
+            self.limits.dropped(class);
         }
     }
 

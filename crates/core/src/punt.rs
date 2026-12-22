@@ -63,7 +63,8 @@ const OSPF: u8 = 89;
 pub enum PuntFrameKind {
     PppoeDiscovery,
     PppControl,
-    /// IP packets of `protocol` to 255.255.255.255 or to an ff02::/16 address; for
+    /// IP packets of `protocol` to 255.255.255.255 or to a link-local scope
+    /// multicast address (ff02::/16, and with flags, ff12::/16 and the like); for
     /// TCP and UDP only to the destination ports `first..=last` when given.
     Ip {
         protocol: u8,
@@ -103,7 +104,11 @@ pub fn select(frame: &[u8], ingress: IfId, matches: &[PuntFrameMatch]) -> Option
             .flatten();
     }
     match [ethertype[0], ethertype[1]] {
-        DISCOVERY => found(&|kind| kind == PuntFrameKind::PppoeDiscovery),
+        // RFC 2516 section 4: version 1 and type 1.
+        DISCOVERY if frame.get(ETHERNET) == Some(&0x11) => {
+            found(&|kind| kind == PuntFrameKind::PppoeDiscovery)
+        }
+        DISCOVERY => None,
         SESSION => {
             let header = frame.get(ETHERNET..ETHERNET + 8)?;
             let protocol = u16::from_be_bytes([header[6], header[7]]);
@@ -296,6 +301,8 @@ mod tests {
     fn pppoe_discovery_and_ppp_control_are_picked_out_but_not_session_data() {
         let mut padi = vec![0_u8; 14 + 6];
         padi[12..14].copy_from_slice(&DISCOVERY);
+        assert_eq!(select(&padi, IfId(0), &ALL), None, "no version and type");
+        padi[14] = 0x11;
         assert_eq!(select(&padi, IfId(0), &ALL), Some(11));
         assert_eq!(select(&session(0xc021), IfId(0), &ALL), Some(12), "LCP");
         assert_eq!(select(&session(0x8057), IfId(0), &ALL), Some(12), "IPv6CP");
