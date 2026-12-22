@@ -75,6 +75,7 @@ fn config() -> Config {
         firewall_outside: None,
         icmp_errors: None,
         nat: None,
+        nat_forwards: Vec::new(),
         dns: None,
         dhcp: Vec::new(),
         dhcp6: Vec::new(),

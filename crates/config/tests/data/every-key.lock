@@ -147,6 +147,12 @@ ipv4-id-rate-limit = true
 ports-per-host = 0
 state-per-host = 0
 
+[[nat.forward]]
+protocol = "tcp"
+port = 443
+to = "192.168.1.10"
+to-port = 8443
+
 [[route]]
 vrf = "default"
 prefix = "10.0.0.0/8"

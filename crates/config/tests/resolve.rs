@@ -290,3 +290,38 @@ fn dhcp_needs_an_interface_with_ipv4() {
         assert!(got.contains(error), "{dhcp}: {got}");
     }
 }
+
+#[test]
+fn nat_forwards_resolve_with_their_port_as_the_host_s_when_left_out() {
+    let text = format!(
+        "{DNS_INTERFACES}\n[nat]\ninside = \"lan\"\noutside = \"wan\"\n\n[[nat.forward]]\nprotocol = \"tcp\"\nport = 443\nto = \"192.0.2.10\"\nto-port = 8443\n\n[[nat.forward]]\nprotocol = \"udp\"\nport = 53\nto = \"192.0.2.10\"\n"
+    );
+    let lock = resolve(&text).unwrap();
+    let forward = &lock.nat[0].forward;
+    assert_eq!(forward.len(), 2);
+    assert_eq!(
+        (
+            forward[0].protocol.as_str(),
+            forward[0].port,
+            forward[0].to_port
+        ),
+        ("tcp", 443, 8443)
+    );
+    assert_eq!(
+        (
+            forward[1].protocol.as_str(),
+            forward[1].port,
+            forward[1].to_port
+        ),
+        ("udp", 53, 53)
+    );
+    assert_eq!(forward[1].to, "192.0.2.10");
+    assert_eq!(parse_lock(&lock.to_text()).unwrap(), lock);
+    // A lock form written before forwards were there has none.
+    let without = format!("{DNS_INTERFACES}\n[nat]\ninside = \"lan\"\noutside = \"wan\"\n");
+    let old = resolve(&without).unwrap().to_text();
+    assert!(old.contains("forward = []\n"), "{old}");
+    let old = old.replace("forward = []\n", "");
+    assert!(parse_lock(&old).unwrap().nat[0].forward.is_empty());
+    assert!(resolve(&format!("{text}colour = 1\n")).is_err());
+}

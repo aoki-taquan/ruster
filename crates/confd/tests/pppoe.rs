@@ -45,6 +45,18 @@ interface = "ppp"
 [nat]
 inside = "lan"
 outside = "ppp"
+
+[[nat.forward]]
+protocol = "tcp"
+port = 443
+to = "192.168.0.10"
+to-port = 8443
+
+# To the address the session will get: left out while it has it.
+[[nat.forward]]
+protocol = "udp"
+port = 53
+to = "198.51.100.2"
 "#;
 
 struct Rig {
@@ -65,6 +77,7 @@ impl Rig {
                 sid::INTERFACE,
                 sid::ADDRESS,
                 sid::NAT,
+                sid::NAT_MAPPING,
                 sid::ICMP_ERRORS,
                 sid::PUNT,
                 sid::FIREWALL_POLICY,
@@ -129,6 +142,13 @@ fn address(lifetime: u32) -> Change {
             lifetime,
         },
     )
+}
+
+fn forward(index: u32) -> Key {
+    Key::NatMapping {
+        vrf: "default".into(),
+        index,
+    }
 }
 
 fn default_route() -> Key {
@@ -197,6 +217,17 @@ fn the_session_interface_is_there_while_the_session_is_up() {
             vrf: "default".into()
         })
         .is_some());
+    // The forwarded ports come with the NAT.
+    assert_eq!(
+        rig.fe(&forward(1)),
+        Some(&Value::NatMapping(ruster_proto::table::NatMapping {
+            protocol: ruster_proto::table::Protocol::Tcp,
+            internal: Ipv4Addr::new(192, 168, 0, 10),
+            internal_port: 8443,
+            external_port: 443,
+        }))
+    );
+    assert_eq!(rig.fe(&forward(2)), None, "to NAT's own address");
     let connected = Key::Route {
         vrf: "default".into(),
         prefix: Ipv4Addr::new(198, 51, 100, 2).into(),
@@ -217,6 +248,7 @@ fn the_session_interface_is_there_while_the_session_is_up() {
             vrf: "default".into()
         })
         .is_none());
+    assert_eq!(rig.fe(&forward(1)), None, "gone with the NAT");
     assert!(rig.fe(&ppp()).is_some());
     rig.run(31_000);
     assert!(rig.fe(&ppp()).is_none());

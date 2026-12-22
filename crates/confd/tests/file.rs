@@ -690,6 +690,107 @@ fn firewall_mistakes_are_refused() {
 }
 
 #[test]
+fn nat_forwards_ports_to_lan_hosts() {
+    use ruster_proto::table::{NatMapping, Protocol};
+    let wan =
+        "[[interface]]\nname = \"wan\"\nmac = \"02:00:00:00:00:02\"\nipv4 = \"198.51.100.2/24\"\n";
+    let lan = format!("{LAN}ipv4 = \"192.0.2.1/24\"\n");
+    let nat = |forwards: &str| {
+        format!("{lan}{wan}[nat]\ninside = \"lan\"\noutside = \"wan\"\n{forwards}")
+    };
+    let forward = |protocol: &str, port: u32, to: &str, to_port: Option<u32>| {
+        let to_port = to_port.map_or(String::new(), |port| format!("to-port = {port}\n"));
+        format!(
+            "[[nat.forward]]\nprotocol = \"{protocol}\"\nport = {port}\nto = \"{to}\"\n{to_port}"
+        )
+    };
+    assert!(parse(&nat("")).unwrap().nat_forwards.is_empty());
+    let host = Ipv4Addr::new(192, 0, 2, 10);
+    let both = [
+        forward("tcp", 443, "192.0.2.10", Some(8443)),
+        // The same port for the other protocol, to the same port of the host.
+        forward("udp", 443, "192.0.2.10", None),
+    ]
+    .concat();
+    assert_eq!(
+        parse(&nat(&both)).unwrap().nat_forwards,
+        vec![
+            NatMapping {
+                protocol: Protocol::Tcp,
+                internal: host,
+                internal_port: 8443,
+                external_port: 443,
+            },
+            NatMapping {
+                protocol: Protocol::Udp,
+                internal: host,
+                internal_port: 443,
+                external_port: 443,
+            },
+        ]
+    );
+    let two = |first: String, second: String| nat(&[first, second].concat());
+    for (text, expected) in [
+        (
+            nat(&forward("icmp", 1, "192.0.2.10", None)),
+            "protocol must be",
+        ),
+        (nat(&forward("tcp", 0, "192.0.2.10", None)), "1 to 65535"),
+        (
+            nat(&forward("tcp", 80, "192.0.2.10", Some(0))),
+            "1 to 65535",
+        ),
+        (nat(&forward("tcp", 80, "host", None)), "to must be"),
+        (nat(&forward("tcp", 80, "224.0.0.1", None)), "to must be"),
+        (nat(&forward("tcp", 80, "0.0.0.0", None)), "to must be"),
+        // The router's own addresses: the outside's and the inside's.
+        (
+            nat(&forward("tcp", 80, "198.51.100.2", None)),
+            "of the router",
+        ),
+        (nat(&forward("tcp", 80, "192.0.2.1", None)), "of the router"),
+        (
+            two(
+                forward("tcp", 80, "192.0.2.10", None),
+                forward("tcp", 80, "192.0.2.11", None),
+            ),
+            "forwarded twice",
+        ),
+        (
+            two(
+                forward("udp", 53, "192.0.2.10", None),
+                forward("udp", 5353, "192.0.2.10", Some(53)),
+            ),
+            "already has port 53",
+        ),
+    ] {
+        let error = error(&text);
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    // As many as the FE takes for one protocol, and no more.
+    let many = |count: u32| -> String {
+        (0..count)
+            .map(|n| forward("udp", 1_000 + n, "192.0.2.10", None))
+            .collect()
+    };
+    assert_eq!(parse(&nat(&many(64))).unwrap().nat_forwards.len(), 64);
+    assert!(error(&nat(&many(65))).contains("more than 64"));
+    // A forward without [nat] is not a thing the file can say.
+    assert!(parse(&format!(
+        "{LAN}{wan}{}",
+        forward("tcp", 80, "192.0.2.10", None)
+    ))
+    .is_err());
+    // The DHCP client's port on the outside is the router's.
+    let dhcp_wan = "[[source]]\nname = \"dhcp-wan\"\nkind = \"dhcp-client\"\n\n[[interface]]\nname = \"wan\"\nmac = \"02:00:00:00:00:02\"\nipv4-from = \"dhcp-wan\"\n";
+    let on_dhcp = |forwards: &str| {
+        format!("{LAN}{dhcp_wan}[nat]\ninside = \"lan\"\noutside = \"wan\"\n{forwards}")
+    };
+    parse(&on_dhcp(&forward("udp", 67, "192.0.2.10", None))).unwrap();
+    assert!(error(&on_dhcp(&forward("udp", 68, "192.0.2.10", None))).contains("DHCP client"));
+}
+
+#[test]
 fn nat_takes_the_outside_address_and_a_port_range() {
     let wan =
         "[[interface]]\nname = \"wan\"\nmac = \"02:00:00:00:00:02\"\nipv4 = \"198.51.100.2/24\"\n";

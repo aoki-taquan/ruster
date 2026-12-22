@@ -144,6 +144,24 @@ outside = "wan"
 ```
 
 - `inside`は1つだけです。ほかのインターフェース（上の`lan.20`）から出るIPv4は変えません。
+
+### ポートの転送
+
+`outside`のアドレスのあるportを、LANのホストへいつも届けます。
+
+```toml
+[[nat.forward]]
+protocol = "tcp"        # "tcp"か"udp"
+port = 443              # outsideのアドレスのport
+to = "192.168.1.10"     # 届け先のホスト
+to-port = 8443          # 届け先のport。省略するとportと同じ
+```
+
+- 外のどの相手からでも届きます。`[[firewall]]`を書いているときは、届け先のアドレスとportで通す規則も要ります（`ingress`は`outside`、`destination`は`to`、`destination-ports`は`to-port`）。
+- 届け先のホストがそのportから外へ出すときも、同じportから出ます。LANのほかのホストから`outside`のアドレスのそのportへ送っても届きます。
+- 転送にしたportは、ルータ自身では使えなくなります（そのアドレスで待つBGPやDNSなど）。
+- TCPとUDPは別です。両方を転送するときは二つ書きます。それぞれ64個までです。
+- `ports`の範囲の中のportも転送にできますが、足したときにそのportが使われていると、そのプロトコルのNATの通信が一度切れます。範囲の外のportを使うと切れません。
 - DS-Liteでは事業者がNATをするので書きません。MAP-Eでは`[map-e]`がNATもするので、`[nat]`の代わりに`[map-e]`を書きます。
 
 ## firewall

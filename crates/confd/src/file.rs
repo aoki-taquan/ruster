@@ -95,7 +95,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ruster_config::{FirewallOutside, Kind, Lock, Target};
 use ruster_proto::table::{
-    FirewallAction, FirewallRule, Nat, NatFiltering, NatPorts, Protocol, DEFAULT_VRF,
+    FirewallAction, FirewallRule, Nat, NatFiltering, NatMapping, NatPorts, Protocol, DEFAULT_VRF,
 };
 
 use crate::{Config, InterfaceConfig, RouteTarget, StaticRoute};
@@ -804,10 +804,34 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         .into_iter()
         .flatten()
         .collect();
-    let mut nat = lock
-        .nat
-        .into_iter()
-        .next()
+    let nat_entry = lock.nat.into_iter().next();
+    let router: Vec<Ipv4Addr> = interfaces
+        .iter()
+        .filter_map(|i| i.ipv4.map(|(address, _)| address))
+        .collect();
+    let nat_forwards = match &nat_entry {
+        Some(entry) => nat_forwards(&entry.forward, &router)?,
+        None => Vec::new(),
+    };
+    // A forwarded UDP port is NAT's: not one the router itself listens on at
+    // the outside (the DHCP client's, a VXLAN's).
+    if let Some(entry) = &nat_entry {
+        let udp = |port: u16| {
+            nat_forwards
+                .iter()
+                .any(|m| m.protocol == Protocol::Udp && m.external_port == port)
+        };
+        let dhcp_client = interfaces
+            .iter()
+            .any(|i| i.name == entry.outside && i.ipv4_from.is_some());
+        if dhcp_client && udp(68) {
+            return Err(format!(
+                "nat forward: udp port 68 is the DHCP client's on {:?}",
+                entry.outside
+            ));
+        }
+    }
+    let mut nat = nat_entry
         .map(|entry| nat(entry, &seen, &interfaces))
         .transpose()?;
     if map_e_from.is_some() {
@@ -1028,6 +1052,18 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         if let Some(taken) = vxlan.iter().find(|v| {
             Some(v.local) == address
                 && v.underlay_vrf == DEFAULT_VRF
+                && nat_forwards
+                    .iter()
+                    .any(|m| m.protocol == Protocol::Udp && m.external_port == v.port)
+        }) {
+            return Err(format!(
+                "interface {:?}: vxlan port {} at NAT's outside address is forwarded by nat; give the vxlan another port, or forward another",
+                taken.name, taken.port
+            ));
+        }
+        if let Some(taken) = vxlan.iter().find(|v| {
+            Some(v.local) == address
+                && v.underlay_vrf == DEFAULT_VRF
                 && (*first..=*last).contains(&v.port)
         }) {
             return Err(format!(
@@ -1073,6 +1109,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         firewall_outside,
         icmp_errors,
         nat,
+        nat_forwards,
         dns,
         dhcp,
         dhcp6,
@@ -1096,6 +1133,8 @@ pub fn config(lock: Lock) -> Result<Config, String> {
 
 /// The most `dhcp` entries: each takes one of the FE's punt classes.
 const DHCP_MAX: usize = 32;
+/// The most forwarded ports of one protocol (the FE's limit).
+const NAT_FORWARDS_MAX: usize = 64;
 
 /// The most punt classes confd writes: the most entries the FE's punt table takes.
 const PUNT_CLASSES_MAX: usize = 64;
@@ -1425,6 +1464,64 @@ fn nat_ports(at: &str, text: &str) -> Result<(u16, u16), String> {
             "{at}: ports must be a range such as 1024-65535, not 0"
         )),
     }
+}
+
+/// The static mappings of `[[nat.forward]]`, in the order of the file.
+/// `router` are the addresses the configuration gives the router's interfaces.
+fn nat_forwards(
+    forwards: &[ruster_config::NatForward],
+    router: &[Ipv4Addr],
+) -> Result<Vec<NatMapping>, String> {
+    let mut out: Vec<NatMapping> = Vec::with_capacity(forwards.len());
+    for (number, forward) in forwards.iter().enumerate() {
+        let at = format!("nat forward {}", number + 1);
+        let protocol = match forward.protocol.as_str() {
+            "tcp" => Protocol::Tcp,
+            "udp" => Protocol::Udp,
+            _ => return Err(format!("{at}: protocol must be \"tcp\" or \"udp\"")),
+        };
+        if forward.port == 0 || forward.to_port == 0 {
+            return Err(format!("{at}: port and to-port must be 1 to 65535"));
+        }
+        let internal: Ipv4Addr = forward
+            .to
+            .parse()
+            .ok()
+            .filter(|address| unicast_v4(*address))
+            .ok_or_else(|| format!("{at}: to must be the IPv4 address of a host"))?;
+        if router.contains(&internal) {
+            return Err(format!(
+                "{at}: to is an address of the router; a port of the router needs no forwarding"
+            ));
+        }
+        for earlier in out.iter().filter(|earlier| earlier.protocol == protocol) {
+            if earlier.external_port == forward.port {
+                return Err(format!(
+                    "{at}: {} port {} is forwarded twice",
+                    forward.protocol, forward.port
+                ));
+            }
+            if (earlier.internal, earlier.internal_port) == (internal, forward.to_port) {
+                return Err(format!(
+                    "{at}: {} {internal}:{} already has port {}; one host port takes one forwarded port",
+                    forward.protocol, forward.to_port, earlier.external_port
+                ));
+            }
+        }
+        out.push(NatMapping {
+            protocol,
+            internal,
+            internal_port: forward.to_port,
+            external_port: forward.port,
+        });
+        if out.iter().filter(|m| m.protocol == protocol).count() > NAT_FORWARDS_MAX {
+            return Err(format!(
+                "nat: more than {NAT_FORWARDS_MAX} forwarded {} ports",
+                forward.protocol
+            ));
+        }
+    }
+    Ok(out)
 }
 
 fn nat(

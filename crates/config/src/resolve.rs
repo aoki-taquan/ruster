@@ -131,6 +131,17 @@ struct NatEntry {
     ipv4_id_rate_limit: Option<bool>,
     ports_per_host: Option<u16>,
     state_per_host: Option<u16>,
+    #[serde(default)]
+    forward: Vec<NatForwardEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct NatForwardEntry {
+    protocol: String,
+    port: u16,
+    to: String,
+    to_port: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -560,6 +571,16 @@ pub fn resolve(text: &str) -> Result<Lock, String> {
         ipv4_id_rate_limit: entry.ipv4_id_rate_limit.unwrap_or(true),
         ports_per_host: entry.ports_per_host.unwrap_or(0),
         state_per_host: entry.state_per_host.unwrap_or(0),
+        forward: entry
+            .forward
+            .into_iter()
+            .map(|forward| crate::NatForward {
+                protocol: forward.protocol,
+                port: forward.port,
+                to: forward.to,
+                to_port: forward.to_port.unwrap_or(forward.port),
+            })
+            .collect(),
     });
     if let Some(entry) = &file.map_e {
         if entry.prefix.is_some() == entry.prefix_from.is_some() {
