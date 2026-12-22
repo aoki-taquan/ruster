@@ -253,6 +253,10 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         if entry.name.starts_with("srv6 ") {
             return Err(format!("{at}: a name does not start with \"srv6 \""));
         }
+        // The kernel's side of a VRF is the interface "rt-" and the VRF's name.
+        if entry.name.starts_with("rt-") {
+            return Err(format!("{at}: a name does not start with \"rt-\""));
+        }
         if !seen.names.insert(entry.name.clone()) {
             return Err(format!("{at}: given twice"));
         }
@@ -339,9 +343,12 @@ pub fn config(lock: Lock) -> Result<Config, String> {
                     let address: Ipv6Addr = text
                         .parse()
                         .map_err(|_| format!("{at}: tunnel {what} must be an IPv6 address"))?;
-                    if !unicast_v6(address) || address.is_unicast_link_local() {
+                    if !unicast_v6(address)
+                        || address.is_unicast_link_local()
+                        || address.to_ipv4_mapped().is_some()
+                    {
                         return Err(format!(
-                            "{at}: tunnel {what} must be a global unicast address"
+                            "{at}: tunnel {what} must be a unicast address that is not link-local"
                         ));
                     }
                     Ok(address)

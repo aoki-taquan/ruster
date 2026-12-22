@@ -107,6 +107,11 @@ fn mistakes_are_refused_with_what_is_wrong() {
         ("[[interfaces]]\n", "unknown field"),
         (&format!("{LAN}colour = \"red\"\n"), "unknown field"),
         (&format!("{LAN}{LAN}"), "given twice"),
+        // The kernel's side of the VRF "red" has this name.
+        (
+            "[[interface]]\nname = \"rt-red\"\nmac = \"02:00:00:00:00:01\"\n",
+            "does not start with",
+        ),
         (
             "[[interface]]\nname = \"lan\"\nmac = \"02:00:00:00:00\"\n",
             "mac is not like",
@@ -809,7 +814,8 @@ fn a_tunnel_interface_needs_no_mac_and_sends_from_a_router_address() {
             dslite("2001:db8:9::9", ""),
             "must be an IPv6 address of an interface",
         ),
-        (dslite("fe80::1", ""), "global unicast"),
+        (dslite("fe80::1", ""), "not link-local"),
+        (dslite("::ffff:192.0.2.1", ""), "not link-local"),
         (dslite("192.0.2.1", ""), "IPv6 address"),
         (dslite("2001:db8:1::2", "mtu = 1500\n"), "mtu must be"),
         (

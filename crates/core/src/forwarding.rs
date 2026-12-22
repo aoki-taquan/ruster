@@ -4097,11 +4097,16 @@ where
                                 nat.0.is_some() || nat.2.is_some() || nat.4.is_some()
                             });
                             let services = parked.as_mut().filter(|_| !nat_on);
-                            let Some((Some(config), Some(runtime), audit)) = services else {
+                            let Some((Some(config), runtime, audit)) = services else {
                                 return Err(DropReason::VrfLeakIntoServices);
                             };
+                            // As for the default VRF's own: only with the rules
+                            // these tables were made with, and an invalid one is
+                            // counted.
+                            let runtime = require_firewall_runtime(all_vrfs, config, runtime)?;
                             let ipv4 = validate_ipv4_frame(frame)?;
-                            let validated = validate_firewall_transport(frame, ipv4)?;
+                            let validated =
+                                observe_forward_firewall(frame, ipv4, runtime, all_vrfs.now)?;
                             let packet =
                                 firewall_packet(ingress, decision.egress(), ipv4, validated, None);
                             firewall_plan = Some(plan_firewall_packet(
