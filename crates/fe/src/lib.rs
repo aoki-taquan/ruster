@@ -1007,6 +1007,7 @@ where
     ) -> (Self, Vec<OtherWorker<()>>) {
         let mut builder = Builder {
             ports: ports.clone(),
+            port_frames: Vec::new(),
             built: None,
             routes: None,
             generation: 0,
@@ -1207,6 +1208,18 @@ where
         self.worker.handover.attach_punt(socket, Some(peer));
         self.worker.endpoints_changed();
         Ok(())
+    }
+
+    /// Sets the longest Ethernet frame each port carries (its header and a VLAN tag
+    /// are part of that length), in the ports' order: from then on tables with an
+    /// interface on a port whose MTU needs longer frames are refused. Without this,
+    /// and for a port past the end of `frames`, any MTU is taken. Only before
+    /// [`Fe::detach_control`].
+    pub fn set_port_frames(&mut self, frames: Vec<u32>) {
+        debug_assert!(self.control.is_some(), "the control task is detached");
+        if let Some(control) = &mut self.control {
+            control.builder.port_frames = frames;
+        }
     }
 
     /// Sets how many NAT and firewall states to allocate. Only before the tables
@@ -2791,6 +2804,9 @@ impl GeneratedIcmpv4TraceSink for NoTrace {
 /// Turns the tables into core's tables.
 struct Builder {
     ports: Vec<String>,
+    /// The longest Ethernet frame each port carries, in the ports' order; a port
+    /// past its end carries any.
+    port_frames: Vec<u32>,
     /// The tables built for the last accepted store and their firewall, until the
     /// control task sends them to the worker at the end of its step.
     built: Option<(
@@ -2899,6 +2915,7 @@ impl Builder {
         // reads the routes again.
         let kept = self.routes.take().zip(changed);
         let (built, routes) = build::build(&self.ports, next, &self.names, kept)?;
+        self.fits_the_ports(&built)?;
         self.generation += 1;
         let default = built.vrfs.first().ok_or("no default VRF")?;
         let publication = firewall::Publication::new(
@@ -2915,6 +2932,45 @@ impl Builder {
             .transpose()?;
         self.built = Some((built, publication, nat));
         self.routes = Some(routes);
+        Ok(())
+    }
+
+    /// Refuses tables with an enabled port, or a VLAN sub-interface of one, whose
+    /// MTU makes frames longer than the port carries ([`Fe::set_port_frames`]):
+    /// they would be dropped one by one when sent or received.
+    fn fits_the_ports(&self, built: &build::Built) -> Result<(), String> {
+        if self.port_frames.is_empty() {
+            return Ok(());
+        }
+        let interfaces = built
+            .vrfs
+            .first()
+            .map_or(&[][..], |vrf| vrf.owner.interfaces());
+        let on_port = |id: IfId| -> Option<(IfId, usize)> {
+            if usize::from(id.0) < self.ports.len() {
+                return Some((id, 14));
+            }
+            let vlan = built.vlans.iter().find(|vlan| vlan.sub == id)?;
+            Some((vlan.parent, 18))
+        };
+        for interface in interfaces {
+            let Some((port, header)) = on_port(interface.id) else {
+                continue;
+            };
+            let Some(&carries) = self.port_frames.get(usize::from(port.0)) else {
+                continue;
+            };
+            let needs = usize::from(interface.mtu) + header;
+            if needs > carries as usize {
+                let name = |id: IfId| name_at(&built.interface_names, usize::from(id.0));
+                return Err(format!(
+                    "interface {}: mtu {} needs frames of {needs} bytes, but port {} carries {carries}",
+                    name(interface.id).unwrap_or("?"),
+                    interface.mtu,
+                    name(port).unwrap_or("?"),
+                ));
+            }
+        }
         Ok(())
     }
 }
