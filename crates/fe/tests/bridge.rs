@@ -597,3 +597,45 @@ fn a_vlan_member_is_checked_by_its_own_mtu_without_the_tag() {
     tagged.splice(12..12, [0x81, 0x00, 0x00, 0x0a]);
     assert_eq!(bench.send(WAN, tagged, 2), vec![(P1, untagged)]);
 }
+
+/// Tables with an interface whose MTU needs longer frames than its port carries
+/// are refused, and the tables in use stay.
+#[test]
+fn an_mtu_its_port_cannot_carry_is_refused() {
+    let mut bench = Bench::new(300, &[]);
+    // p1 and p2 carry 1514 bytes, wan 3840.
+    bench.fe.set_port_frames(vec![1514, 1514, 3840]);
+    let p1 = |mtu| iface_with_mtu("p1", [2, 0, 0, 0, 1, 1], mtu);
+    assert_eq!(bench.patch_config(&[p1(1501)]), Code::BAD_REQUEST);
+    assert_eq!(bench.patch_config(&[p1(1400)]), Code::CHANGED);
+    assert_eq!(bench.patch_config(&[p1(1500)]), Code::CHANGED);
+    let wan = |mtu| iface_with_mtu("wan", WAN_MAC, mtu);
+    assert_eq!(bench.patch_config(&[wan(3826)]), Code::CHANGED);
+    assert_eq!(bench.patch_config(&[wan(3827)]), Code::BAD_REQUEST);
+    // A VLAN sub-interface's frames are four bytes longer on the port.
+    let sub = |mtu| {
+        let mut sub = iface(
+            "wan.10",
+            WAN_MAC,
+            Some(Vlan {
+                parent: "wan".into(),
+                id: 10,
+            }),
+        );
+        if let Some(Value::Interface { mtu: of, .. }) = &mut sub.value {
+            *of = mtu;
+        }
+        sub
+    };
+    assert_eq!(bench.patch_config(&[sub(3823)]), Code::BAD_REQUEST);
+    assert_eq!(bench.patch_config(&[sub(3822)]), Code::CHANGED);
+    // One that is not enabled is not looked at.
+    let mut off = p1(9000);
+    if let Some(Value::Interface { enabled, .. }) = &mut off.value {
+        *enabled = false;
+    }
+    assert_eq!(bench.patch_config(&[off]), Code::CHANGED);
+    // The tables in use are those of the last change taken: wan still forwards.
+    let to_wan = udp(IRB_MAC, H1, [192, 0, 2, 10], [203, 0, 113, 7]);
+    assert_eq!(ports(&bench.send(P2, to_wan, 1)), vec![WAN]);
+}

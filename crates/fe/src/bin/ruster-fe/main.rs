@@ -41,7 +41,7 @@ mod tun;
 use std::os::unix::net::UnixListener;
 use std::process::ExitCode;
 
-use ruster_core::{GeneratedPacketIo, MonotonicMillis, PacketIo};
+use ruster_core::{GeneratedPacketIo, IfId, MonotonicMillis, PacketIo};
 use ruster_fe::{writers, Control, Fe, HandoverTask, OtherWorker, StateSizes};
 use ruster_io_xdp_native::XdpAttachMode;
 use ruster_proto::daemon::{self, socket, Clock};
@@ -185,22 +185,44 @@ fn run() -> Result<(), String> {
     signal::install().map_err(|name| format!("installing the {name} handler"))?;
     if args.af_packet {
         let io = af_packet::open(&args.devices)?;
-        serve(io, &mut [], af_packet::Waiter::default(), &args)
+        let frames = port_frames(&args, |port| Some(io.port_stats(port)?.max_frame));
+        serve(io, &mut [], af_packet::Waiter::default(), &args, frames)
     } else {
         let mut sessions = af_xdp::open_sessions(&args.devices, args.xdp, args.workers)?;
         let (first, others) = sessions.split_at_mut(1);
         let io = af_xdp::packet_io(&mut first[0], 0)?;
-        serve(io, others, af_xdp::Waiter::new(args.xdp.busy_poll), &args)
+        let frames = port_frames(&args, |port| Some(io.port_stats(port)?.max_frame));
+        serve(
+            io,
+            others,
+            af_xdp::Waiter::new(args.xdp.busy_poll),
+            &args,
+            frames,
+        )
     }
 }
 
+/// The longest Ethernet frame each device's port carries, as `of` tells it.
+fn port_frames(args: &Args, of: impl Fn(IfId) -> Option<u32>) -> Vec<u32> {
+    (0..args.devices.len())
+        .map(|port| {
+            u16::try_from(port)
+                .ok()
+                .and_then(|port| of(IfId(port)))
+                .unwrap_or(u32::MAX)
+        })
+        .collect()
+}
+
 /// Runs the FE on `io` (queue 0 of each device), with one more worker on each of
-/// `others` (the AF_XDP sessions of queue 1, 2 and so on, by device).
+/// `others` (the AF_XDP sessions of queue 1, 2 and so on, by device). `port_frames`
+/// is the longest frame each device carries: tables that need more are refused.
 fn serve<B, W>(
     io: B,
     others: &mut [Vec<af_xdp::NativeSession>],
     mut waiter: W,
     args: &Args,
+    port_frames: Vec<u32>,
 ) -> Result<(), String>
 where
     B: PacketIo + GeneratedPacketIo,
@@ -208,6 +230,7 @@ where
 {
     let (mut fe, seeds) = Fe::with_worker_seeds(io, others.len(), args.devices.clone());
     fe.set_state_sizes(args.states);
+    fe.set_port_frames(port_frames);
     let path = |name: &str| args.run_dir.join(name);
     let mut listeners: Vec<(UnixListener, &'static [u64])> = Vec::new();
     for (name, writes) in [
