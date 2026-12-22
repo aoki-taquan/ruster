@@ -18,7 +18,9 @@
 //! # Standards
 //!
 //! - IEEE 802.3 clause 3.2.6: a type field below 0x0600 is a length, and an LLC
-//!   frame (ISO/IEC 8802-2) follows.
+//!   frame (ISO/IEC 8802-2) follows. An LLC frame of more than 1500 bytes (an IS-IS
+//!   hello padded to a larger MTU) has the type 0x8870 in its place, registered
+//!   with the IEEE for that.
 //! - RFC 5771 section 4: 224.0.0.0/24 is the local network control block, not
 //!   forwarded; RFC 4291 section 2.7: ff02::/16 is link-local scope.
 //! - RFC 4291 section 2.5.6: fe80::/10 is link-local unicast, valid only on its link.
@@ -41,6 +43,7 @@ pub(crate) enum FromTap {
 
 const ETHERNET_HEADER: usize = 14;
 const LENGTH_LIMIT: u16 = 0x0600;
+const LONG_LLC: u16 = 0x8870;
 
 /// Where `frame`, written to a TAP by the kernel, goes.
 pub(crate) fn sort(frame: &[u8]) -> FromTap {
@@ -49,7 +52,7 @@ pub(crate) fn sort(frame: &[u8]) -> FromTap {
     };
     let ip = &frame[ETHERNET_HEADER..];
     match u16::from_be_bytes([a, b]) {
-        length if length < LENGTH_LIMIT => FromTap::Link,
+        length if length < LENGTH_LIMIT || length == LONG_LLC => FromTap::Link,
         0x0800 if ip.first().is_some_and(|v| v >> 4 == 4) => match ip.get(16..19) {
             Some([224, 0, 0]) => FromTap::Link,
             Some(_) => FromTap::Routed,
@@ -126,6 +129,7 @@ mod tests {
     fn the_ranges_end_where_the_standards_say() {
         assert_eq!(sort(&frame(1500, &[0xfe, 0xfe, 3])), FromTap::Link);
         assert_eq!(sort(&frame(0x0600, &[0xfe, 0xfe, 3])), FromTap::Drop);
+        assert_eq!(sort(&frame(0x8870, &[0xfe, 0xfe, 3])), FromTap::Link);
         assert_eq!(sort(&frame(0x0800, &ipv4([224, 0, 0, 0]))), FromTap::Link);
         assert_eq!(sort(&frame(0x0800, &ipv4([224, 0, 0, 255]))), FromTap::Link);
         assert_eq!(sort(&frame(0x0800, &ipv4([224, 0, 1, 0]))), FromTap::Routed);

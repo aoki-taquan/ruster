@@ -126,8 +126,8 @@ fn mistakes_are_refused_with_what_is_wrong() {
             "[[interface]]\nname = \"lan\"\nmac = \"01:00:5e:00:00:01\"\n",
             "unicast",
         ),
-        (&format!("{LAN}mtu = 67\n"), "68 to 1500"),
-        (&format!("{LAN}mtu = 9000\n"), "68 to 1500"),
+        (&format!("{LAN}mtu = 67\n"), "68 to 9216"),
+        (&format!("{LAN}mtu = 9217\n"), "68 to 9216"),
         (&format!("{LAN}ipv4 = \"0.0.0.0/8\"\n"), "unicast"),
         (&format!("{LAN}ipv4 = \"127.0.0.1/8\"\n"), "unicast"),
         (&format!("{LAN}ipv4 = \"224.0.0.1/24\"\n"), "unicast"),
@@ -569,6 +569,30 @@ fn a_sub_interface_mtu_leaves_room_for_the_tag() {
         "{lan}[[interface]]\nname = \"lan.10\"\nparent = \"lan\"\nvlan = 10\nmtu = 1500\n"
     ));
     assert!(got.contains("68 to 1496"), "{got}");
+}
+
+/// An MTU above 1500 may be written, up to 9216. What runs on such an interface
+/// follows it, but a PPPoE session and a tunnel keep their own limits.
+#[test]
+fn an_interface_may_have_a_jumbo_mtu() {
+    let lan = "[[interface]]\nname = \"lan\"\nmac = \"02:00:00:00:00:01\"\nmtu = 9000\n";
+    let sub = "[[interface]]\nname = \"lan.10\"\nparent = \"lan\"\nvlan = 10\n";
+    let config = parse(&format!("{lan}{sub}")).unwrap();
+    assert_eq!(config.interfaces[0].mtu, 9000);
+    assert_eq!(config.interfaces[1].mtu, 8996);
+    let got = error(&format!("{lan}{sub}mtu = 8997\n"));
+    assert!(got.contains("68 to 8996"), "{got}");
+    let most = lan.replace("9000", "9216");
+    assert_eq!(parse(&most).unwrap().interfaces[0].mtu, 9216);
+
+    // A PPPoE session on it is 1492 at most (RFC 2516), and so by default.
+    let source = "[[source]]\nname = \"pppoe-wan\"\nkind = \"pppoe\"\n";
+    let ppp =
+        "[[interface]]\nname = \"ppp\"\npppoe = { parent = \"lan\", source = \"pppoe-wan\" }\n";
+    let config = parse(&format!("{source}{lan}{ppp}")).unwrap();
+    assert_eq!(config.interfaces[1].mtu, 1492);
+    let got = error(&format!("{source}{lan}{ppp}mtu = 1493\n"));
+    assert!(got.contains("68 to 1492"), "{got}");
 }
 
 #[test]

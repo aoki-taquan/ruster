@@ -13,8 +13,11 @@
 # Needs FRR (apt-get install frr). Run as root, after `cargo build`:
 #   sudo scripts/netns-isis.sh [target/debug]
 # FE_BACKEND=af-packet selects the FE's AF_PACKET backend (af-xdp by default).
+# WAN_MTU sets the MTU of the link to the peer (1500 by default): isisd pads its
+# hellos to it, so above 1500 they are long LLC frames.
 set -euo pipefail
 backend=${FE_BACKEND:-af-xdp}
+wan_mtu=${WAN_MTU:-1500}
 bin=$(realpath "${1:-target/debug}")
 
 tag=rsi$$
@@ -79,6 +82,8 @@ link() { # host-ns router-dev router-mac host-ip/len host-ip6/len
 nsx "$router" sysctl -qw net.ipv4.ip_forward=0
 link "$lan" r-lan 02:00:00:00:00:01 192.0.2.10/24 2001:db8:1::10/64
 link "$peer" r-wan 02:00:00:00:00:02 198.51.100.10/24 2001:db8:100::10/64
+nsx "$router" ip link set r-wan mtu "$wan_mtu"
+nsx "$peer" ip link set h0 mtu "$wan_mtu"
 nsx "$lan" ip route add default via 192.0.2.1
 nsx "$lan" ip -6 route add default via 2001:db8:1::1
 ip link add h1 netns "$peer" type veth peer name h0 netns "$far"
@@ -131,6 +136,7 @@ name = "r-wan"
 mac = "02:00:00:00:00:02"
 ipv4 = "198.51.100.1/24"
 ipv6 = ["2001:db8:100::1/64"]
+mtu = WAN_MTU
 
 [isis]
 net = "49.0001.1921.6800.1001.00"
@@ -143,6 +149,7 @@ name = "r-wan"
 name = "r-lan"
 passive = true
 TOML
+sed -i "s/^mtu = WAN_MTU$/mtu = $wan_mtu/" "$work/router.toml"
 cat >"$work/reload" <<SH
 #!/usr/bin/env bash
 exec ip netns exec "$router" unshare -m sh -c "mount --bind '$work/router/etc' /etc/frr &&

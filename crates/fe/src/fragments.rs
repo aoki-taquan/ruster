@@ -11,7 +11,7 @@
 //! # Standards
 //!
 //! - RFC 791 section 3.2 and RFC 1812 section 5.2.1: fragmentation at the egress
-//!   MTU (up to 1500, the most the FE takes).
+//!   MTU.
 //! - RFC 4787 REQ-14: NAT handles fragmented UDP, in or out of order.
 //!
 //! Deviations: fragments leave only through ports, not VLAN sub-interfaces; a
@@ -28,8 +28,9 @@ use ruster_core::{
 
 /// Datagrams waiting to be cut in one batch.
 const DATAGRAMS: usize = 64;
-/// The largest egress MTU the FE has.
-const MTU: u16 = 1_500;
+/// The largest datagram held to be cut or until its first fragment comes: one of
+/// the largest MTU.
+const MTU: u16 = ruster_core::MAX_MTU;
 /// Datagrams whose fragments are being associated, and fragments held before
 /// their first fragment arrives.
 const ENTRIES: usize = 1_024;
