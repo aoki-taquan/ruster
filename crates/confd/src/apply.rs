@@ -16,8 +16,9 @@
 //! `rollback/<N>`, it takes version N's lock form. Then it goes in two steps, the
 //! candidate and the commit of `docs/design/router-box.md`, "反映の流れ":
 //!
-//! 1. Candidate: each process that takes a part checks its part of the
-//!    configuration without taking it ([`crate::part`]). If one refuses it, confd
+//! 1. Candidate: the FE, neighd and ribd check the tables the configuration makes
+//!    for them ([`Confd::check_tables`]), and each process that takes a part checks
+//!    its part ([`crate::part`]), without taking them. If one refuses it, confd
 //!    answers 4.00 with each refusal and sends nothing to anyone. A process that is
 //!    not connected is not asked; one that has not answered after [`ANSWER_WAIT_MS`]
 //!    is not waited for, and the answer says so. `diff` stops here and answers with
@@ -26,9 +27,9 @@
 //!    changed to the processes that take them. Once each of them has said yes, confd
 //!    keeps the configuration as the next version ([`crate::versions`]) and answers,
 //!    naming the version. If one refuses, confd sends the configuration before back
-//!    to all of them. This catches what the check cannot: the FE, ribd and neighd
-//!    are not asked first, and the software a bridge drives may refuse the file only
-//!    when it reads it.
+//!    to all of them. This catches what the check cannot: a source's value that
+//!    changed since, a route the FE refuses once ribd chose it, and the software a
+//!    bridge drives, which may refuse the file only when it reads it.
 //!
 //! The processes check one candidate at a time: requests that come meanwhile wait,
 //! in order, until its answers are in.
