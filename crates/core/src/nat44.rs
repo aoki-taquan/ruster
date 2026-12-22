@@ -6703,7 +6703,7 @@ impl<'a> Nat44UdpRuntime<'a> {
     ///    parked mapping or the expired activity head (expiry order).
     ///
     /// Step 3 prefers an unowned port over any expired-owned one. `None`
-    /// only when every port has a live owner.
+    /// only when every port has a live owner or is a static mapping's.
     fn allocate_port(
         &self,
         internal_address: Ipv4Address,
