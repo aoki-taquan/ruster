@@ -160,3 +160,46 @@ vlan = 3"#,
         "{error}"
     );
 }
+
+/// A member only carries the bridge's frames: nothing else names it.
+#[test]
+fn what_routes_or_filters_names_the_bridge_not_a_member() {
+    for (more, why) in [
+        (
+            "[[route]]\nprefix = \"198.51.100.0/24\"\ninterface = \"p1\"\n",
+            "route 198.51.100.0/24: interface \"p1\" is a bridge member",
+        ),
+        (
+            "[[firewall]]\nprotocol = \"tcp\"\ningress = \"p2.10\"\naction = \"accept\"\n",
+            "firewall: interface \"p2.10\" is a bridge member",
+        ),
+        (
+            "firewall-outside = [\"p1\"]\n",
+            "firewall-outside: interface \"p1\" is a bridge member",
+        ),
+    ] {
+        // Top-level keys go before the tables.
+        let text = if more.starts_with('[') {
+            format!("{BRIDGE}\n{more}")
+        } else {
+            format!("{more}{BRIDGE}")
+        };
+        let error = parse(&text).unwrap_err();
+        assert!(error.contains(why), "{more}: {error}");
+    }
+    // The same through the bridge's own interface is taken.
+    parse(&format!(
+        "{BRIDGE}\n[[route]]\nprefix = \"198.51.100.0/24\"\ninterface = \"br0\"\n"
+    ))
+    .unwrap();
+    // A member twice, and a member with a VRF of its own.
+    let twice = BRIDGE.replacen("[\"p1\", \"p2.10\"]", "[\"p1\", \"p2.10\", \"p1\"]", 1);
+    let error = parse(&twice).unwrap_err();
+    assert!(error.contains("given twice"), "{error}");
+    let red = BRIDGE.replacen("name = \"p1\"\n", "name = \"p1\"\nvrf = \"red\"\n", 1);
+    let error = parse(&red).unwrap_err();
+    assert!(error.contains("has vrf \"red\""), "{error}");
+    // In the bridge's own VRF it says the same as the bridge: taken.
+    let both = red.replacen("name = \"br0\"\n", "name = \"br0\"\nvrf = \"red\"\n", 1);
+    parse(&both).unwrap();
+}

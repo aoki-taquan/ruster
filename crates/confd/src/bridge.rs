@@ -79,8 +79,22 @@ pub(crate) fn check(
                 ));
             }
             if let Some(other) = taken.insert(member.clone(), name.clone()) {
+                if other == name {
+                    return Err(format!("{at}: member {member:?} is given twice"));
+                }
                 return Err(format!(
                     "{at}: member {member:?} is already in bridge {other:?}"
+                ));
+            }
+            // A member routes nothing: its `vrf` would do nothing. The bridge's own
+            // interface has the VRF.
+            if interface.vrf != ruster_proto::table::DEFAULT_VRF
+                && own.is_none_or(|own| own.vrf != interface.vrf)
+            {
+                return Err(format!(
+                    "{at}: member {member:?} has vrf {:?}; give the VRF to the bridge's \
+                     own interface",
+                    interface.vrf
                 ));
             }
             if own.is_some_and(|own| own.mtu > interface.mtu) {

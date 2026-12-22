@@ -789,7 +789,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
             }
         }
     }
-    let firewall = lock
+    let firewall: Vec<FirewallRule> = lock
         .firewall
         .into_iter()
         .enumerate()
@@ -983,6 +983,36 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         lock.routing_daemon,
         &crate::bgp::evpn_vnis(&vxlan, &srv6, &bridges),
     )?;
+    // A bridge member only carries the bridge's frames: what routes, filters or
+    // advertises names the bridge's own interface.
+    let member = |what: &str, name: &str| {
+        if crate::bridge::is_member(&bridges, name) {
+            return Err(format!(
+                "{what}: interface {name:?} is a bridge member; name the bridge's own interface"
+            ));
+        }
+        Ok(())
+    };
+    for route in &static_routes {
+        if let crate::RouteTarget::Next { interface, .. } = &route.target {
+            member(&format!("route {}/{}", route.prefix, route.len), interface)?;
+        }
+    }
+    for entry in &ra {
+        member("ra", &entry.interface)?;
+    }
+    if let Some(nat) = &nat {
+        member("nat", &nat.inside)?;
+        member("nat", &nat.outside)?;
+    }
+    for rule in &firewall {
+        for name in rule.ingress.iter().chain(&rule.egress) {
+            member("firewall", name)?;
+        }
+    }
+    for name in firewall_outside.iter().flatten() {
+        member("firewall-outside", name)?;
+    }
     // The FE takes at most this many punt classes besides its own.
     let routing = crate::isis_ospf::class_count(&Config {
         isis: isis.clone(),
