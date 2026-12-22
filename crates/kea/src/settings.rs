@@ -186,14 +186,20 @@ pub fn settings(listen: &Listen, served: &[Served]) -> String {
     out
 }
 
-/// How long Kea may take to answer; the command and the one that puts the file
-/// before back fit together before confd stops waiting for an answer (30 s).
+/// How long the Kea servers may take to answer, all of them together; the
+/// commands and those that put the files before back (as long again) fit together
+/// before confd stops waiting for an answer (30 s).
 pub const RELOAD_LIMIT: Duration = Duration::from_secs(12);
 
 /// Has Kea read its configuration file again: `config-reload` on the control
 /// socket at `path`. `Ok(false)` when Kea is not there (it reads the file when it
 /// starts); an error when Kea answers that it could not take the file.
 pub fn reload(path: &Path) -> Result<bool, String> {
+    reload_until(path, std::time::Instant::now() + RELOAD_LIMIT)
+}
+
+/// [`reload`] with the answer awaited until `until` at the latest.
+pub fn reload_until(path: &Path, until: std::time::Instant) -> Result<bool, String> {
     let at = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
@@ -207,7 +213,7 @@ pub fn reload(path: &Path) -> Result<bool, String> {
         }
         Err(e) => return Err(at(e)),
     };
-    stream.set_read_timeout(Some(RELOAD_LIMIT)).map_err(at)?;
+    // One limit for the whole exchange, not for each read.
     stream.set_write_timeout(Some(RELOAD_LIMIT)).map_err(at)?;
     stream
         .write_all(br#"{ "command": "config-reload" }"#)
@@ -217,6 +223,11 @@ pub fn reload(path: &Path) -> Result<bool, String> {
     // Kea closes the connection after its answer; it is read until then, or until
     // it is a whole JSON object.
     loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(at(std::io::ErrorKind::TimedOut.into()));
+        }
+        stream.set_read_timeout(Some(left)).map_err(at)?;
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {

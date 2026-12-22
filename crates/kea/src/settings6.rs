@@ -54,9 +54,17 @@ impl Listen6 {
         if !named {
             return Err(bad());
         }
+        let address: Ipv6Addr = address.parse().map_err(|_| bad())?;
+        // An address a socket can send to as it is: a link-local one needs its
+        // link, which this does not carry.
+        if address.is_unspecified() || address.is_multicast() || address.is_unicast_link_local() {
+            return Err(format!(
+                "{text:?}: the address must be a unicast address that is not link-local"
+            ));
+        }
         Ok(Self {
             interface: interface.to_owned(),
-            address: address.parse().map_err(|_| bad())?,
+            address,
         })
     }
 }
@@ -243,5 +251,9 @@ mod tests {
         bad.dns = vec!["\" }, evil".into()];
         assert!(read(&[bad]).is_err());
         assert!(Listen6::parse("lo/127.0.0.1").is_err());
+        for bad in ["lo/::", "lo/ff02::1:2", "eth0/fe80::1"] {
+            assert!(Listen6::parse(bad).is_err(), "{bad}");
+        }
+        assert!(Listen6::parse("eth0/2001:db8::1").is_ok());
     }
 }
