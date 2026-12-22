@@ -1103,9 +1103,13 @@ fn send_diff(
         }
         return;
     }
-    if let Ok(token) = peer.client.patch(&changes) {
-        counters.patches_sent += 1;
-        peer.in_flight.push((token, generation, desired.clone()));
+    match peer.client.patch(&changes) {
+        Ok(token) => {
+            counters.patches_sent += 1;
+            peer.in_flight.push((token, generation, desired.clone()));
+        }
+        // Said, so that it is not lost without a word.
+        Err(error) => eprintln!("ruster-confd: a change of the tables was not sent: {error:?}"),
     }
 }
 

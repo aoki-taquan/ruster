@@ -4,8 +4,10 @@
 //! Every accepted table change makes a new firewall publication for the new tables,
 //! even with no rules, so the flow states can carry across it: core keeps the flows
 //! the new rules and routes still allow and drops the others (see
-//! `FirewallRuntime::preflight_reconcile_carrying`). The states are allocated once,
-//! when the first rule arrives, and kept for the life of the process.
+//! `FirewallRuntime::preflight_reconcile_carrying`). The states are allocated when
+//! the first rule arrives, and kept for the life of the process; when they cannot
+//! move to new rules (which does not happen in practice), the new rules start with
+//! new, empty ones.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -84,17 +86,27 @@ impl Firewall {
             }
             return Ok(());
         };
-        this.runtime
-            .preflight_reconcile_carrying(
-                this.current.owner.config(),
-                next.owner.config(),
-                current_snapshot,
-                next_snapshot,
-            )
-            .map_err(|error| format!("firewall: {error:?}"))?
-            .commit();
-        this.current = next;
-        Ok(())
+        match this.runtime.preflight_reconcile_carrying(
+            this.current.owner.config(),
+            next.owner.config(),
+            current_snapshot,
+            next_snapshot,
+        ) {
+            Ok(moved) => {
+                moved.commit();
+                this.current = next;
+                Ok(())
+            }
+            // The flow states cannot move to the new rules. Keeping the old
+            // publication would forward by rules that are gone (none at all, when
+            // the old one had no rules): the new rules start without the flows
+            // instead, and the old states are left behind.
+            Err(error) => {
+                eprintln!("ruster-fe: firewall: {error:?}; the new rules start with no flows");
+                *firewall = None;
+                Self::publish(firewall, next, states, current_snapshot, next_snapshot)
+            }
+        }
     }
 
     /// The configuration and runtime to forward with, or `None` with no rules.

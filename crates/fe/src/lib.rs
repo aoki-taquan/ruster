@@ -331,9 +331,9 @@ pub struct OtherWorker<B> {
     versions: Receiver<Box<ForOther>>,
     to_control: Sender<FromWorker>,
     to_owner: SyncSender<Handed>,
-    /// Set while worker 0's NAT or firewall is still bound to older tables (it
-    /// could not move them): then every packet is handed over, as worker 0 drops
-    /// what that NAT or firewall would have handled.
+    /// Set while worker 0's NAT is still bound to older tables (it could not move
+    /// them): then every packet is handed over, as worker 0 drops what that NAT
+    /// would have handled.
     hand_all: Arc<AtomicBool>,
     counters: Arc<OtherCounters>,
     gone: bool,
@@ -746,8 +746,8 @@ struct Worker<B> {
     counters: FeCounters,
     /// What the other workers handed over, to be forwarded as received here.
     from_others: Receiver<Handed>,
-    /// Told to the other workers: this worker's NAT or firewall could not move
-    /// to the tables in use.
+    /// Told to the other workers: this worker's NAT could not move to the tables
+    /// in use.
     hand_all: Arc<AtomicBool>,
     /// The counters of the SRv6 SIDs (RFC 8986 section 6), in the order of the
     /// SIDs of the tables in use, and when they were last sent to the control task.
@@ -1563,15 +1563,15 @@ where
         // marks.
         self.reassembled.clear();
         self.used.clear();
-        // As for the firewall: a NAT that cannot move stays bound to the old
-        // tables, and core drops what it would have translated.
+        // A NAT that cannot move stays bound to the old tables, and core drops
+        // what it would have translated.
         let mut stuck = false;
         if let Err(error) = nat::Nat::publish(&mut self.nat, nat, self.state_sizes) {
             eprintln!("ruster-fe: {error}");
             stuck = true;
         }
-        // Until a move succeeds the old firewall stays, bound to the old tables:
-        // core then drops what it would have checked.
+        // A firewall whose flows cannot move starts again with the new rules and
+        // no flows ([`firewall::Firewall::publish`]).
         // With the IPv6 tables, so that IPv6 flows whose route moved go, and with
         // every VRF's, so that flows leaked in from another VRF go when its
         // route changed.

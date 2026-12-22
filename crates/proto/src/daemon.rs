@@ -324,6 +324,9 @@ pub fn notify(state: &str) {
     let Ok(socket) = UnixDatagram::unbound() else {
         return;
     };
+    // A service manager that does not take the message for this long loses it; the
+    // daemon does not wait for ever.
+    let _ = socket.set_write_timeout(Some(std::time::Duration::from_secs(5)));
     let bytes = address.as_encoded_bytes();
     let _ = if let Some(name) = bytes.strip_prefix(b"@") {
         use std::os::linux::net::SocketAddrExt;
