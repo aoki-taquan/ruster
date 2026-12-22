@@ -117,6 +117,7 @@ FEとCEの基本:
 | NAT44 | core `nat44.rs`、`nat44_ipv4_id.rs`、fe `nat.rs` | io-sim `nat44_*`、`nat_frag`、`nat_services`。fe `fe.rs`。netns `nat`、`vlan-nat`、`pppoe-nat` |
 | MAP-Eのポートの範囲 | core `port_set.rs`、confd `file.rs` | netns `map-e`、`map-e-pppoe`、`map-e-pd` |
 | ポートの転送（NATの固定の対応） | core `nat44_static.rs`、`nat44.rs`、fe `build.rs`、`nat.rs`、confd `file.rs`、`delegated.rs` | io-sim `nat44_udp`、`nat44_tcp`、`nat44_hairpin`、`nat44_icmpv4_errors`、`nat44_filtering`の固定の対応の試験。fe `fe.rs`。confd `file.rs`、`pppoe.rs`、`delegated.rs`。netns `nat`、`map-e` |
+| TCPのMSSの書き換え | core `tcp_mss.rs`、fe `build.rs`、confd `file.rs` | core `tcp_mss.rs`の試験。io-sim `tcp_mss`、`nat44_tcp`の`the_mss_of_a_translated_syn_and_syn_ack_is_lowered_with_a_right_checksum`。fe `fe.rs`の`an_interface_s_tcp_mss_lowers_the_mss_of_connections_through_it`、`a_second_worker_hands_over_what_gets_its_mss_lowered`。confd `file.rs`。netns `pppoe-nat`、`map-e` |
 | 状態を持つfirewall | core `firewall.rs`、`firewall6.rs` | io-sim `stateful_firewall`、`firewall_ipv6`。netns `firewall6`、`dslite-firewall6`、`vrf-firewall`、`nat` |
 | フラグメント | core `ipv4_fragmentation.rs` | io-sim `ipv4_fragmentation*`、`nat_frag`。netns `vlan`、`nat`、`pppoe`、`pppoe-nat`、`dslite` |
 | ICMPとICMPv6のエラー | core `icmpv4_error.rs`、`ipv6.rs` | io-sim `icmpv4_*`、`nat44_icmpv4_*`。netns `skeleton`、`vlan`、`vlan-nat` |
@@ -165,12 +166,11 @@ netnsの試験は29本で、全部をAF_XDPとAF_PACKETの両方で回す（`scr
 charterの「作るもの」のうち、まだ無いもの。次の順に作る。家庭や拠点の回線ですぐ要るものが先、
 形を決める必要があるものが後。
 
-1. 転送するTCPのMSSの書き換え。
-2. 運用で見るための数: firewallの数と、落とした理由ごとの数を`ruster show`に出す。
-3. ジャンボフレーム（1500を超えるMTU）。ブリッジの出口のメンバーのMTUを転送で確かめることも一緒に行う。
-4. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
-5. VRFごとのBGP。
-6. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
+1. 運用で見るための数: firewallの数と、落とした理由ごとの数を`ruster show`に出す。
+2. ジャンボフレーム（1500を超えるMTU）。ブリッジの出口のメンバーのMTUを転送で確かめることも一緒に行う。
+3. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
+4. VRFごとのBGP。
+5. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
 
 FRRからFPMでSRv6の経路（`seg6local`と`seg6`のencap）を受けることは、charterに無く、作らない。
 

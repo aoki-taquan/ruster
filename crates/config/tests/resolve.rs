@@ -325,3 +325,25 @@ fn nat_forwards_resolve_with_their_port_as_the_host_s_when_left_out() {
     assert!(parse_lock(&old).unwrap().nat[0].forward.is_empty());
     assert!(resolve(&format!("{text}colour = 1\n")).is_err());
 }
+
+#[test]
+fn tcp_mss_is_written_out_and_an_older_lock_has_none() {
+    use ruster_config::TcpMss;
+    let text = format!("{DNS_INTERFACES}tcp-mss = 1400\n");
+    let lock = resolve(&text).unwrap();
+    let last = lock.interface.last().unwrap();
+    assert_eq!(last.tcp_mss, TcpMss::Limit(1400));
+    assert_eq!(lock.interface[0].tcp_mss, TcpMss::Off);
+    let written = lock.to_text();
+    assert!(written.contains("tcp-mss = 1400\n") && written.contains("tcp-mss = \"off\"\n"));
+    assert_eq!(parse_lock(&written).unwrap(), lock);
+    // A lock form written before the key was there: nothing is lowered.
+    let old: String = written
+        .lines()
+        .filter(|line| !line.starts_with("tcp-mss"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let old = parse_lock(&old).unwrap();
+    assert!(old.interface.iter().all(|i| i.tcp_mss == TcpMss::Off));
+    assert!(resolve(&format!("{DNS_INTERFACES}tcp-mss = \"on\"\n")).is_err());
+}

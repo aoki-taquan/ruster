@@ -182,7 +182,6 @@ pub enum Key {
     },
 }
 
-/// The value of one entry.
 /// What an interface lowers the MSS of TCP connections to (`ruster-if-ip`
 /// `tcp-mss`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -196,6 +195,7 @@ pub enum TcpMss {
     Limit(u16),
 }
 
+/// The value of one entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Interface {

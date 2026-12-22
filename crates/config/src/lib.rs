@@ -33,6 +33,11 @@
 //! name = "lan"                 # the FE port (the Linux device name)
 //! mac = "02:00:00:00:00:01"
 //! mtu = 1500                   # optional, 1500 when left out
+//! tcp-mss = "off"              # optional: "auto" lowers the MSS of the TCP connections
+//!                              # opened through the interface to what it carries, a
+//!                              # number to that (IPv4; 20 less for IPv6). "auto" when
+//!                              # left out on a PPPoE session, a tunnel and [map-e];
+//!                              # "off" elsewhere
 //! enabled = true               # optional, true when left out
 //! ipv4 = "192.0.2.1/24"        # optional
 //! ipv6 = ["2001:db8:1::1/64"]  # optional; a link-local address is added by itself
@@ -648,7 +653,7 @@ pub const VERSION: u32 = 1;
 ///
 /// A new key also goes into `tests/data/every-key.lock` (the test reads it with every
 /// key required, and checks that every list in it has an item).
-pub const LOCK_SHAPE: u64 = 0xcb52_fd93_f662_0970;
+pub const LOCK_SHAPE: u64 = 0x9f48_07a9_d23d_1111;
 
 /// A bridge's ageing time, in seconds (IEEE 802.1Q 8.8.3, the recommended value).
 pub const BRIDGE_AGING_TIME: u32 = 300;
@@ -982,6 +987,50 @@ pub struct Interface {
     /// None or one: a /64 of a delegated prefix, besides `ipv6`.
     pub ipv6_from: Vec<Ipv6From>,
     pub kind: Kind,
+    /// A lock written before it was added has none: not lowered.
+    #[serde(default)]
+    pub tcp_mss: TcpMss,
+}
+
+/// Whether the MSS of the TCP connections opened through an interface is lowered:
+/// `"off"`, `"auto"` (to what the interface carries) or a number (the MSS for
+/// IPv4; IPv6 gets 20 less).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TcpMssText", into = "TcpMssText")]
+pub enum TcpMss {
+    #[default]
+    Off,
+    Auto,
+    Limit(u16),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum TcpMssText {
+    Word(String),
+    Number(u16),
+}
+
+impl TryFrom<TcpMssText> for TcpMss {
+    type Error = String;
+    fn try_from(text: TcpMssText) -> Result<Self, String> {
+        match text {
+            TcpMssText::Word(word) if word == "off" => Ok(Self::Off),
+            TcpMssText::Word(word) if word == "auto" => Ok(Self::Auto),
+            TcpMssText::Word(_) => Err("tcp-mss must be \"auto\", \"off\" or a number".into()),
+            TcpMssText::Number(limit) => Ok(Self::Limit(limit)),
+        }
+    }
+}
+
+impl From<TcpMss> for TcpMssText {
+    fn from(tcp_mss: TcpMss) -> Self {
+        match tcp_mss {
+            TcpMss::Off => Self::Word("off".into()),
+            TcpMss::Auto => Self::Word("auto".into()),
+            TcpMss::Limit(limit) => Self::Number(limit),
+        }
+    }
 }
 
 /// An interface's /64 from the prefix a source (of kind `dhcpv6-client`) has
@@ -1105,6 +1154,10 @@ pub struct MapE {
     /// The forwarded ports, each one of the CE's ports.
     #[serde(default)]
     pub forward: Vec<NatForward>,
+    /// For the tunnel's interface. A lock written before it was added has none:
+    /// not lowered.
+    #[serde(default)]
+    pub tcp_mss: TcpMss,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

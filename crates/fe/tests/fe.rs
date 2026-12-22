@@ -5921,11 +5921,20 @@ fn a_second_worker_hands_over_what_gets_its_mss_lowered() {
             tcp_mss: TcpMss::Limit(1300),
         },
     );
-    assert_eq!(bench.patch(&mut config, &[wan]), Code::CHANGED);
     let syn = from_lan(&tcp_syn(HOST, INTERNET, 1460));
+    // Until an interface lowers the MSS, the second worker sends the SYN itself.
+    let worker = bench.fe.worker_io_mut(1).unwrap();
+    worker.inject(IfId(0), syn.clone());
+    bench.fe.step(1);
+    let tx = bench.fe.worker_io_mut(1).unwrap().pop_tx();
+    assert_eq!(
+        mss_of(&tx.expect("sent by the second worker").bytes[14..]),
+        1460
+    );
+    assert_eq!(bench.patch(&mut config, &[wan]), Code::CHANGED);
     bench.fe.worker_io_mut(1).unwrap().inject(IfId(0), syn);
     let mut out = None;
-    for now in 1..4 {
+    for now in 2..5 {
         bench.fe.step(now);
         assert!(bench.fe.worker_io_mut(1).unwrap().pop_tx().is_none());
         out = out.or(bench.fe.io_mut().pop_tx());

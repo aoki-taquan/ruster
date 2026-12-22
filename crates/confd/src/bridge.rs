@@ -159,6 +159,15 @@ pub(crate) fn check(
                 interface.name
             ));
         }
+        // A member's frames are relayed as they are, not routed.
+        if interface.tcp_mss != ruster_proto::table::TcpMss::Off
+            && taken.contains_key(&interface.name)
+        {
+            return Err(format!(
+                "interface {:?}: a bridge member lowers no MSS; write tcp-mss on the bridge",
+                interface.name
+            ));
+        }
         if interface.ipv4_from.is_some() && bridges.iter().any(|b| b.name == interface.name) {
             return Err(format!(
                 "interface {:?}: a bridge takes no ipv4-from",

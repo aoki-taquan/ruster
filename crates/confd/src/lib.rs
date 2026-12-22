@@ -62,6 +62,8 @@ pub struct InterfaceConfig {
     pub name: String,
     pub mac: [u8; 6],
     pub mtu: u16,
+    /// Whether the MSS of the TCP connections opened through it is lowered.
+    pub tcp_mss: ruster_proto::table::TcpMss,
     pub enabled: bool,
     /// The interface's IPv4 address and prefix length.
     pub ipv4: Option<(Ipv4Addr, u8)>,
@@ -930,7 +932,7 @@ impl Confd {
                             peer,
                         },
                     ),
-                    tcp_mss: Default::default(),
+                    tcp_mss: interface.tcp_mss,
                 },
             );
             // A bridge member has no address, not even a link-local one.
@@ -1319,6 +1321,7 @@ mod tests {
             pppoe: None,
             ipv4_from: None,
             ipv6_from: None,
+            tcp_mss: Default::default(),
         };
         let route = |len| StaticRoute {
             vrf: "default".into(),
@@ -1382,6 +1385,7 @@ mod tests {
             pppoe: None,
             ipv4_from: None,
             ipv6_from: None,
+            tcp_mss: Default::default(),
         };
         let config = |trunk_enabled| Config {
             interfaces: vec![
