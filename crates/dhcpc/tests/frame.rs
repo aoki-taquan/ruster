@@ -145,6 +145,14 @@ fn a_dhcpv4_lease_gives_the_address_dns_and_default_route() {
         .value
         .is_none());
     assert!(route4("default", "wan", None).value.is_none());
+    // The subnet's own address and its broadcast address are no router.
+    for none in [[198, 51, 100, 0], [198, 51, 100, 255]] {
+        let lease = lease4(vec![Ipv4Addr::from(none)]);
+        assert!(
+            route4("default", "wan", Some(&lease)).value.is_none(),
+            "{none:?}"
+        );
+    }
 }
 
 #[test]
