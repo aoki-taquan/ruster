@@ -48,7 +48,11 @@
 //! no anycast).
 //!
 //! Deviations: a movable static entry is changed by learning (802.1Q 8.7 keeps
-//! static entries); no spanning tree (the operator keeps the topology free of loops); a
+//! static entries); a frame from a member that is not learned from (SRv6 EVPN)
+//! whose source address was learned on another member removes that entry (the host
+//! is taken to have moved away), so whoever can send to that member can make frames
+//! to a local host flood until it sends again, as any member can move a learned
+//! entry by sending with its address; no spanning tree (the operator keeps the topology free of loops); a
 //! bridge does not tell VLANs apart (VLAN-unaware: make one bridge per VLAN with VLAN
 //! sub-interfaces as members); a frame with a group or all-zero source address is
 //! dropped, not relayed.

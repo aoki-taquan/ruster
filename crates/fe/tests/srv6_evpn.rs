@@ -314,4 +314,52 @@ fn the_router_s_own_sids_and_static_macs_are_not_remote_ends() {
         sids(&bench.send(P1, broadcast.clone()), &broadcast),
         vec![v6("fc00:2::f")]
     );
+    // An address said to be behind the router's own End.DT2U SID is left out:
+    // frames to it are flooded, not sent to the router itself.
+    bench.evpn(&[Change::set(
+        Key::EvpnMac { vni: 100, mac: H2 },
+        Value::EvpnMac {
+            vtep: IpAddr::V6(v6(DT2U)),
+        },
+    )]);
+    let to_h2 = frame(H2, H1, 100);
+    assert_eq!(
+        sids(&bench.send(P1, to_h2.clone()), &to_h2),
+        vec![v6("fc00:2::f")]
+    );
+}
+
+/// A bridge takes no more EVPN addresses than it may learn (16 here): the table
+/// is shared by all bridges. Frames to those left out are flooded.
+#[test]
+fn a_bridge_takes_as_many_evpn_addresses_as_it_may_learn() {
+    let mut bench = Bench::new();
+    let host = |n: u8| [2, 0, 0, 0, 9, n];
+    let mut changes = vec![Change::set(
+        Key::EvpnFlood {
+            vni: 100,
+            vtep: IpAddr::V6(v6("fc00:2::f")),
+        },
+        Value::EvpnFlood,
+    )];
+    changes.extend((0..20).map(|n| {
+        Change::set(
+            Key::EvpnMac {
+                vni: 100,
+                mac: host(n),
+            },
+            Value::EvpnMac {
+                vtep: IpAddr::V6(v6("fc00:2::e")),
+            },
+        )
+    }));
+    bench.evpn(&changes);
+    let to = |bench: &mut Bench, n: u8| {
+        let frame = frame(host(n), H1, 100);
+        sids(&bench.send(P1, frame.clone()), &frame)
+    };
+    assert_eq!(to(&mut bench, 0), vec![v6("fc00:2::e")]);
+    assert_eq!(to(&mut bench, 15), vec![v6("fc00:2::e")]);
+    assert_eq!(to(&mut bench, 16), vec![v6("fc00:2::f")], "flooded");
+    assert_eq!(to(&mut bench, 19), vec![v6("fc00:2::f")], "flooded");
 }

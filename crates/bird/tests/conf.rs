@@ -408,6 +408,15 @@ fn is_is_carries_ipv6_on_the_interfaces_with_it_and_alone_takes_its_id_from_the_
     );
     // The router ID from the system ID 1921.6800.1001: 0x68.0x00.0x10.0x01.
     assert!(text.contains("router id 104.0.16.1;"), "{text}");
+    // A system ID whose last four octets are zero: the first four; all zero: none.
+    assert_eq!(
+        ruster_bird::igp::isis_router_id("49.0001.0a01.0000.0000.00"),
+        Some("10.1.0.0".parse().unwrap())
+    );
+    assert_eq!(
+        ruster_bird::igp::isis_router_id("49.0001.0000.0000.0000.00"),
+        None
+    );
     // An OSPF with no interface is not written.
     part.ospf = Some(ruster_config::Ospf {
         router_id: "198.51.100.1".into(),
