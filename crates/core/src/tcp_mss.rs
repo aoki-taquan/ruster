@@ -51,7 +51,8 @@ pub const TCP_MSS_IPV6_OVERHEAD: u16 = 60;
 pub enum TcpMssLimit {
     /// What the interface carries, less the IP and TCP headers.
     Auto,
-    /// This for IPv4, and 20 less for IPv6 (its header is 20 octets longer).
+    /// This for IPv4, and 20 less for IPv6 (its header is 20 octets longer), but
+    /// no more than [`TcpMssLimit::Auto`] gives.
     Fixed(u16),
 }
 
@@ -60,15 +61,19 @@ impl TcpMssLimit {
     /// packets of `mtu` octets.
     #[must_use]
     pub fn for_mtu(self, mtu: u16) -> (u16, u16) {
+        let carried = (
+            mtu.saturating_sub(TCP_MSS_IPV4_OVERHEAD).max(1),
+            mtu.saturating_sub(TCP_MSS_IPV6_OVERHEAD).max(1),
+        );
         match self {
-            Self::Auto => (
-                mtu.saturating_sub(TCP_MSS_IPV4_OVERHEAD).max(1),
-                mtu.saturating_sub(TCP_MSS_IPV6_OVERHEAD).max(1),
-            ),
+            Self::Auto => carried,
+            // What the interface carries may be less than when the number was
+            // written (a session's MTU comes from its peer).
             Self::Fixed(mss) => (
-                mss.max(1),
+                mss.max(1).min(carried.0),
                 mss.saturating_sub(TCP_MSS_IPV6_OVERHEAD - TCP_MSS_IPV4_OVERHEAD)
-                    .max(1),
+                    .max(1)
+                    .min(carried.1),
             ),
         }
     }
@@ -537,6 +542,7 @@ mod tests {
         assert_eq!(TcpMssLimit::Auto.for_mtu(1460), (1420, 1400));
         assert_eq!(TcpMssLimit::Fixed(1414).for_mtu(1500), (1414, 1394));
         assert_eq!(TcpMssLimit::Fixed(10).for_mtu(1500), (10, 1));
+        assert_eq!(TcpMssLimit::Fixed(1452).for_mtu(1454), (1414, 1394));
         let clamps = [TcpMssClamp {
             interface: IfId(3),
             limit: TcpMssLimit::Auto,

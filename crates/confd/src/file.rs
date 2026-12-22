@@ -406,6 +406,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         if !(MIN_MTU..=max_mtu).contains(&mtu) {
             return Err(format!("{at}: mtu must be {MIN_MTU} to {max_mtu}"));
         }
+        let tcp_mss = tcp_mss(&at, entry.tcp_mss, mtu)?;
         let ipv4 = match at_most_one(&at, "ipv4", &entry.ipv4)? {
             Some(text) => {
                 let Some((IpAddr::V4(address), len)) = prefix(text) else {
@@ -526,6 +527,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
             name: entry.name,
             mac,
             mtu,
+            tcp_mss,
             enabled: entry.enabled,
             ipv4,
             ipv6,
@@ -1430,6 +1432,7 @@ pub(crate) fn map_e(
         name: entry.interface.clone(),
         mac,
         mtu,
+        tcp_mss: tcp_mss(at, entry.tcp_mss, mtu)?,
         enabled: true,
         ipv4: Some((ipv4, 32)),
         ipv6: Vec::new(),
@@ -1491,6 +1494,31 @@ pub(crate) fn ports_text(ports: &NatPorts) -> String {
             let blocks: Vec<String> = (1..1u32 << offset).take(3).map(range).collect();
             let more = if (1u32 << offset) > 4 { ", ..." } else { "" };
             format!("{}{more}", blocks.join(", "))
+        }
+    }
+}
+
+/// The smallest MSS a number may be: what the smallest IPv4 MTU (576) leaves.
+const TCP_MSS_MIN: u16 = 536;
+
+/// An interface's `tcp-mss`. A number is at least [`TCP_MSS_MIN`] and at most what
+/// the interface's MTU leaves after the IPv4 and TCP headers.
+fn tcp_mss(
+    at: &str,
+    wanted: ruster_config::TcpMss,
+    mtu: u16,
+) -> Result<ruster_proto::table::TcpMss, String> {
+    match wanted {
+        ruster_config::TcpMss::Off => Ok(ruster_proto::table::TcpMss::Off),
+        ruster_config::TcpMss::Auto => Ok(ruster_proto::table::TcpMss::Auto),
+        ruster_config::TcpMss::Limit(limit) => {
+            let max = mtu - 40;
+            if !(TCP_MSS_MIN..=max).contains(&limit) {
+                return Err(format!(
+                    "{at}: tcp-mss must be \"auto\", \"off\" or {TCP_MSS_MIN} to {max} (the mtu less 40)"
+                ));
+            }
+            Ok(ruster_proto::table::TcpMss::Limit(limit))
         }
     }
 }

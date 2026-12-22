@@ -106,6 +106,7 @@ struct MapEEntry {
     psid_offset: Option<u8>,
     br: String,
     mtu: Option<u16>,
+    tcp_mss: Option<crate::TcpMss>,
     filtering: Option<String>,
     ipv4_id_rate_limit: Option<bool>,
     ports_per_host: Option<u16>,
@@ -167,6 +168,7 @@ struct InterfaceEntry {
     parent: Option<String>,
     vlan: Option<u16>,
     mtu: Option<u16>,
+    tcp_mss: Option<crate::TcpMss>,
     enabled: Option<bool>,
     ipv4: Option<String>,
     ipv4_from: Option<String>,
@@ -534,10 +536,16 @@ pub fn resolve(text: &str) -> Result<Lock, String> {
             addresses.insert((vrf.clone(), address));
             prefixes.insert((vrf.clone(), network, len));
         }
+        // A session and a tunnel carry less than the links around them.
+        let tcp_mss = entry.tcp_mss.unwrap_or(match kind {
+            Kind::Pppoe { .. } | Kind::Tunnel { .. } => crate::TcpMss::Auto,
+            _ => crate::TcpMss::Off,
+        });
         interfaces.push(Interface {
             name: entry.name,
             mac,
             mtu,
+            tcp_mss,
             enabled: entry.enabled.unwrap_or(true),
             vrf,
             ipv4,
@@ -612,6 +620,7 @@ pub fn resolve(text: &str) -> Result<Lock, String> {
         ports_per_host: entry.ports_per_host.unwrap_or(0),
         state_per_host: entry.state_per_host.unwrap_or(0),
         forward: forwards(entry.forward),
+        tcp_mss: entry.tcp_mss.unwrap_or(crate::TcpMss::Auto),
     });
     let dns = file
         .dns

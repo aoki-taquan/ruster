@@ -46,6 +46,7 @@ fn a_file_becomes_the_configuration() {
                 pppoe: None,
                 ipv4_from: None,
                 ipv6_from: None,
+                tcp_mss: Default::default(),
             },
             InterfaceConfig {
                 name: "wan".into(),
@@ -60,6 +61,7 @@ fn a_file_becomes_the_configuration() {
                 pppoe: None,
                 ipv4_from: None,
                 ipv6_from: None,
+                tcp_mss: Default::default(),
             },
         ]
     );
@@ -971,6 +973,7 @@ fn map_e_follows_rfc_7597_appendix_a() {
     );
     let config = parse(&text).unwrap();
     let map = config.interfaces.iter().find(|i| i.name == "map").unwrap();
+    assert_eq!(map.tcp_mss, ruster_proto::table::TcpMss::Auto);
     assert_eq!(map.ipv4, Some((Ipv4Addr::new(192, 0, 2, 18), 32)));
     assert_eq!(
         map.tunnel,
@@ -1351,4 +1354,59 @@ pool = "10.0.2.10-10.0.2.20"
         .contains("overlaps that of dhcp \"a\""));
     let zero = "[[interface]]\nname = \"z\"\nmac = \"02:00:00:00:00:01\"\nipv4 = \"1.0.0.1/7\"\n\n[[dhcp]]\ninterface = \"z\"\npool = \"1.0.0.10-1.0.0.20\"\n";
     assert!(parse(zero).unwrap_err().contains("must not be 0.0.0.0"));
+}
+
+#[test]
+fn tcp_mss_is_auto_on_sessions_and_tunnels_and_checked_elsewhere() {
+    use ruster_proto::table::TcpMss;
+    let example = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name);
+        parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    // A session and a tunnel carry less than the links around them: "auto"
+    // unless written. Ports and VLANs: "off".
+    for name in ["home-pppoe.toml", "ds-lite.toml"] {
+        let config = example(name);
+        let mut auto = 0;
+        for interface in &config.interfaces {
+            let narrow = interface.pppoe.is_some() || interface.tunnel.is_some();
+            let expected = if narrow { TcpMss::Auto } else { TcpMss::Off };
+            assert_eq!(interface.tcp_mss, expected, "{name}: {}", interface.name);
+            auto += usize::from(narrow);
+        }
+        assert_eq!(auto, 1, "{name}");
+    }
+    let of = |text: &str| parse(text).map(|config| config.interfaces[0].tcp_mss);
+    assert_eq!(of(&format!("{LAN}tcp-mss = \"auto\"\n")), Ok(TcpMss::Auto));
+    assert_eq!(of(&format!("{LAN}tcp-mss = \"off\"\n")), Ok(TcpMss::Off));
+    // A number: from 536 to the MTU less the IPv4 and TCP headers.
+    for good in [536, 1414, 1460] {
+        let text = format!("{LAN}tcp-mss = {good}\n");
+        assert_eq!(of(&text), Ok(TcpMss::Limit(good)));
+    }
+    assert_eq!(
+        of(&format!("{LAN}mtu = 1400\ntcp-mss = 1360\n")),
+        Ok(TcpMss::Limit(1360))
+    );
+    for bad in [
+        format!("{LAN}tcp-mss = 535\n"),
+        format!("{LAN}tcp-mss = 1461\n"),
+        format!("{LAN}mtu = 1400\ntcp-mss = 1361\n"),
+    ] {
+        assert!(error(&bad).contains("tcp-mss must be"), "{bad}");
+    }
+    assert!(parse(&format!("{LAN}tcp-mss = \"on\"\n")).is_err());
+    assert!(parse(&format!("{LAN}tcp-mss = 70000\n")).is_err());
+    // A bridge relays its members' frames as they are; the bridge itself routes.
+    let bridge = |member: &str, own: &str| {
+        format!(
+            "{LAN}{member}\n[[interface]]\nname = \"br0\"\nmac = \"02:00:00:00:00:09\"\nbridge = {{ members = [\"lan\"] }}\n{own}"
+        )
+    };
+    assert!(error(&bridge("tcp-mss = 1400\n", "")).contains("a bridge member lowers no MSS"));
+    let config = parse(&bridge("", "tcp-mss = 1400\n")).unwrap();
+    let br0 = config.interfaces.iter().find(|i| i.name == "br0").unwrap();
+    assert_eq!(br0.tcp_mss, TcpMss::Limit(1400));
 }

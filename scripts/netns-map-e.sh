@@ -180,19 +180,30 @@ nsx "$lan" python3 -c '
 import socket
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("192.168.0.10", 2223)); s.listen(4); s.settimeout(15)
-c, peer = s.accept(); c.sendall(b"%s\n" % peer[0].encode()); c.close()
+c, peer = s.accept()
+mss = c.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG)
+c.sendall(b"%s %d\n" % (peer[0].encode(), mss)); c.close()
 ' >/dev/null 2>"$work/forward-server.log" &
 pids+=("$!")
 for _ in $(seq 1 50); do
   nsx "$lan" ss -Hlnt "sport = :2223" | grep -q . && break
   sleep 0.1
 done
+# Without TCP timestamps, so that a socket's segment size is the MSS itself.
+nsx "$lan" sysctl -qw net.ipv4.tcp_timestamps=0
+nsx "$net" sysctl -qw net.ipv4.tcp_timestamps=0
 seen=$(nsx "$net" python3 -c '
 import socket
 s = socket.create_connection(("192.0.2.18", 2256), timeout=5)
-print(s.recv(100).decode().strip())
+print(s.recv(100).decode().strip(), s.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG))
 ') || fail "TCP to the forwarded port through MAP-E"
-[[ "$seen" == 198.51.100.10 ]] || fail "the LAN host saw $seen through the forwarded port"
+read -r address there here <<<"$seen"
+[[ "$address" == 198.51.100.10 ]] || fail "the LAN host saw $address through the forwarded port"
 echo "ok: the IPv4 host reaches the LAN host at the CE's forwarded port"
+# Both hosts are on links of 1500 and would agree on 1460: the router lowers the
+# MSS to what the tunnel carries (1460 - 40), both ways.
+[[ "$there" == 1420 ]] || fail "the LAN host got an MSS of $there, not 1420"
+[[ "$here" == 1420 ]] || fail "the IPv4 host got an MSS of $here, not 1420"
+echo "ok: the MSS of TCP through the tunnel is lowered to 1420 both ways"
 
 echo "PASS ($backend)"

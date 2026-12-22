@@ -45,6 +45,7 @@ fn config() -> Config {
                 pppoe: None,
                 ipv4_from: None,
                 ipv6_from: None,
+                tcp_mss: Default::default(),
             },
             InterfaceConfig {
                 name: "wan".into(),
@@ -59,6 +60,7 @@ fn config() -> Config {
                 pppoe: None,
                 ipv4_from: None,
                 ipv6_from: None,
+                tcp_mss: Default::default(),
             },
         ],
         static_routes: vec![StaticRoute {

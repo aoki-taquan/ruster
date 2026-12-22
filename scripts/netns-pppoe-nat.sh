@@ -194,19 +194,30 @@ nsx "$net" python3 -c '
 import socket
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("203.0.113.10", 8080)); s.listen(1); s.settimeout(10)
-c, peer = s.accept(); c.sendall(b"%s %d" % (peer[0].encode(), peer[1])); c.close()
+c, peer = s.accept()
+mss = c.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG)
+c.sendall(b"%s %d %d" % (peer[0].encode(), peer[1], mss)); c.close()
 ' >/dev/null 2>"$work/server.log" &
 pids+=("$!")
 listening "$net" t 8080
+# Without TCP timestamps, so that a socket's segment size is the MSS itself.
+nsx "$lan" sysctl -qw net.ipv4.tcp_timestamps=0
+nsx "$net" sysctl -qw net.ipv4.tcp_timestamps=0
 seen=$(nsx "$lan" python3 -c '
 import socket
 s = socket.create_connection(("203.0.113.10", 8080), timeout=5)
-print(s.recv(100).decode())
+print(s.recv(100).decode(), s.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG))
 ') || fail "TCP through NAT and the session"
-read -r address port <<<"$seen"
+read -r address port there here <<<"$seen"
 [[ "$address" == 198.51.100.2 ]] || fail "the host saw $address"
 (( port >= 20000 && port <= 20999 )) || fail "the host saw port $port"
 echo "ok: TCP arrives from the session's address 198.51.100.2 port $port"
+# Both hosts are on links of 1500 and would agree on 1460: the router lowers the
+# MSS of the SYN and of the SYN-ACK to what the session carries (1492 - 40).
+[[ "$there" == 1452 ]] || fail "the host behind the AC got an MSS of $there, not 1452"
+[[ "$here" == 1452 ]] || fail "the LAN host got an MSS of $here, not 1452"
+grep -q "interface ppp .* tcp-mss auto" <<<"$show" || fail "the session's interface lowers no MSS: $show"
+echo "ok: the MSS of TCP through the session is lowered to 1452 both ways"
 
 # A 1500-byte datagram with DF clear: fragments in the session.
 nsx "$net" python3 -c '
