@@ -503,3 +503,97 @@ fn learned_addresses_are_state_an_observer_is_told_of() {
     let changes = told(&mut observer, &mut bench.fe, 402_000);
     assert!(changes.contains(&Change::delete(learned)), "{changes:?}");
 }
+
+/// `iface`, with MTU `mtu`.
+fn iface_with_mtu(name: &str, mac: [u8; 6], mtu: u16) -> Change {
+    let mut change = iface(name, mac, None);
+    if let Some(Value::Interface { mtu: of, .. }) = &mut change.value {
+        *of = mtu;
+    }
+    change
+}
+
+/// `udp`, as an Ethernet frame of `len` bytes.
+fn udp_of(len: usize, dst: [u8; 6], src: [u8; 6], from: [u8; 4], to: [u8; 4]) -> Vec<u8> {
+    let mut frame = udp(dst, src, from, to);
+    frame.resize(len, 0);
+    let ip = 14;
+    frame[ip + 2..ip + 4].copy_from_slice(&((len - 14) as u16).to_be_bytes());
+    frame[ip + 10..ip + 12].fill(0);
+    let checksum = ipv4_header_checksum(&frame[ip..ip + 20]);
+    frame[ip + 10..ip + 12].copy_from_slice(&checksum.to_be_bytes());
+    frame[ip + 24..ip + 26].copy_from_slice(&((len - 34) as u16).to_be_bytes());
+    frame
+}
+
+#[test]
+fn a_frame_longer_than_the_member_it_goes_out_of_is_dropped() {
+    // p2 carries 1000 bytes after the Ethernet header.
+    let small = iface_with_mtu("p2", [2, 0, 0, 0, 1, 2], 1000);
+    let mut bench = Bench::new(300, &[small]);
+    // Flooded (H2 is not known): the copy for p2 is not sent.
+    let fits = udp_of(1014, H2, H1, [192, 0, 2, 10], [192, 0, 2, 20]);
+    let long = udp_of(1015, H2, H1, [192, 0, 2, 10], [192, 0, 2, 20]);
+    assert_eq!(bench.send(P1, fits.clone(), 0), vec![(P2, fits.clone())]);
+    assert_eq!(bench.send(P1, long.clone(), 1), vec![]);
+    assert_eq!(bench.fe.counters().bridge_member_too_big, 1);
+    // Known on p2: the same, as a drop with its reason.
+    let reply = udp(H1, H2, [192, 0, 2, 20], [192, 0, 2, 10]);
+    assert_eq!(bench.send(P2, reply.clone(), 2), vec![(P1, reply)]);
+    let dropped = bench.fe.counters().dropped;
+    assert_eq!(bench.send(P1, fits.clone(), 3), vec![(P2, fits)]);
+    assert_eq!(bench.send(P1, long, 4), vec![]);
+    assert_eq!(bench.fe.counters().dropped, dropped + 1);
+    assert_eq!(bench.fe.counters().bridge_member_too_big, 1);
+    // The other way p1 carries it.
+    let back = udp_of(1015, H1, H2, [192, 0, 2, 20], [192, 0, 2, 10]);
+    assert_eq!(bench.send(P2, back.clone(), 5), vec![(P1, back)]);
+}
+
+#[test]
+fn a_packet_routed_out_of_the_irb_is_not_sent_to_a_member_it_is_too_long_for() {
+    // p1, where H1 is, carries less than the IRB.
+    let small = iface_with_mtu("p1", [2, 0, 0, 0, 1, 1], 1000);
+    let mut bench = Bench::new(300, &[small]);
+    let from_wan = |len| udp_of(len, WAN_MAC, GATEWAY_MAC, [203, 0, 113, 7], [192, 0, 2, 10]);
+    // H1 is not learned: flooded, to p2 only.
+    assert_eq!(ports(&bench.send(WAN, from_wan(1100), 0)), vec![P2]);
+    assert_eq!(bench.fe.counters().bridge_member_too_big, 1);
+    assert_eq!(ports(&bench.send(WAN, from_wan(1014), 1)), vec![P1, P2]);
+    // H1 speaks from p1: what is routed to it goes there, when it fits.
+    let to_wan = udp(IRB_MAC, H1, [192, 0, 2, 10], [203, 0, 113, 7]);
+    assert_eq!(ports(&bench.send(P1, to_wan, 2)), vec![WAN]);
+    assert_eq!(ports(&bench.send(WAN, from_wan(1014), 3)), vec![P1]);
+    let dropped = bench.fe.counters().dropped;
+    assert_eq!(bench.send(WAN, from_wan(1015), 4), vec![]);
+    assert_eq!(bench.fe.counters().dropped, dropped + 1);
+}
+
+/// A VLAN sub-interface carries four bytes less than its parent: the frame that
+/// would not fit the parent once tagged is not sent, nor is a received one relayed
+/// by the size it had with its tag.
+#[test]
+fn a_vlan_member_is_checked_by_its_own_mtu_without_the_tag() {
+    let mut sub = iface(
+        "wan.10",
+        WAN_MAC,
+        Some(Vlan {
+            parent: "wan".into(),
+            id: 10,
+        }),
+    );
+    if let Some(Value::Interface { mtu, .. }) = &mut sub.value {
+        *mtu = 1496;
+    }
+    let mut bench = Bench::new(300, &[sub, member("wan.10")]);
+    let fits = udp_of(1510, H2, H1, [192, 0, 2, 10], [192, 0, 2, 20]);
+    let long = udp_of(1514, H2, H1, [192, 0, 2, 10], [192, 0, 2, 20]);
+    assert_eq!(ports(&bench.send(P1, fits, 0)), vec![P2, WAN]);
+    assert_eq!(ports(&bench.send(P1, long, 1)), vec![P2]);
+    assert_eq!(bench.fe.counters().bridge_member_too_big, 1);
+    // From VLAN 10, 1510 bytes without the tag: p1 carries it.
+    let mut tagged = udp_of(1510, H1, H2, [192, 0, 2, 20], [192, 0, 2, 10]);
+    let untagged = tagged.clone();
+    tagged.splice(12..12, [0x81, 0x00, 0x00, 0x0a]);
+    assert_eq!(bench.send(WAN, tagged, 2), vec![(P1, untagged)]);
+}

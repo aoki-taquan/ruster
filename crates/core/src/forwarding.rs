@@ -636,6 +636,8 @@ pub enum DropReason {
     Srv6NoRoute = 266,
     /// A packet longer than an SR policy carries once wrapped.
     Srv6MtuExceeded = 267,
+    /// A bridged frame longer than the member it goes out of carries.
+    BridgeMemberMtuExceeded = 268,
 }
 
 use DropReason::*;
@@ -643,7 +645,7 @@ use DropReason::*;
 impl DropReason {
     /// Every reason in ascending stable code order. Codes are contiguous
     /// from 1, so `ALL[code - 1]` is the reason with that code.
-    pub const ALL: [Self; 267] = [
+    pub const ALL: [Self; 268] = [
         EthernetHeaderTruncated,
         UnsupportedEtherType,
         Ipv4HeaderTruncated,
@@ -911,6 +913,7 @@ impl DropReason {
         Srv6ToRouter,
         Srv6NoRoute,
         Srv6MtuExceeded,
+        BridgeMemberMtuExceeded,
     ];
 
     /// Its stable discriminant: from 1 to the length of [`Self::ALL`].
@@ -1201,6 +1204,7 @@ impl DropReason {
             Srv6ToRouter => "SRV6_TO_ROUTER",
             Srv6NoRoute => "SRV6_NO_ROUTE",
             Srv6MtuExceeded => "SRV6_MTU_EXCEEDED",
+            BridgeMemberMtuExceeded => "BRIDGE_MEMBER_MTU_EXCEEDED",
         }
     }
 }
@@ -2255,6 +2259,19 @@ impl<'a> ForwardingSnapshot<'a> {
             Some(index) => index.route(destination).0,
             None => linear::route(self.routes, destination),
         }
+    }
+
+    /// Whether bridge member `member` carries an Ethernet frame of `frame_len`
+    /// bytes: what follows the Ethernet header is no longer than the member's MTU.
+    /// A bridge can neither fragment a frame nor tell its sender, so one that is
+    /// longer is dropped. A VLAN tag the frame itself carries counts as payload.
+    /// An overlay is not checked here: what it carries is what fits the link its
+    /// outer packet leaves by, checked when the frame is wrapped.
+    #[must_use]
+    pub fn member_carries(&self, member: IfId, frame_len: usize) -> bool {
+        self.interface(member)
+            .is_none_or(|interface| frame_len.saturating_sub(14) <= usize::from(interface.mtu))
+            || self.overlay(member).is_some()
     }
 
     /// The interface with `id` (ids are unique after validation).
@@ -3598,6 +3615,11 @@ fn bridge_stage<S: crate::PacketSlot, T: TraceSink>(
     let ingress = packet.ingress();
     let reason = match bridges.receive(&mut packet, vtep, all_vrfs.now.0) {
         crate::bridge::Received::Pass => return Ok(packet),
+        crate::bridge::Received::Forward(member, _)
+            if !all_vrfs.member_carries(member, packet.bytes_mut().len()) =>
+        {
+            DropReason::BridgeMemberMtuExceeded
+        }
         crate::bridge::Received::Forward(member, to) => {
             let irb = |id: IfId| bridges.irb_of(id).is_some();
             match crate::overlay::transmit_member(&mut packet, member, to, all_vrfs, irb, trace) {
@@ -4453,6 +4475,17 @@ where
                         None => Ok(Some((egress, None))),
                     };
                     let (member, to) = match member {
+                        // The IRB's own MTU was checked; a member's may be less.
+                        Ok(Some((member, _)))
+                            if member != egress
+                                && !all_vrfs.member_carries(member, packet.bytes_mut().len()) =>
+                        {
+                            let reason = DropReason::BridgeMemberMtuExceeded;
+                            packet.recycle(reason);
+                            dropped += 1;
+                            trace.record(TraceEvent::Dropped { ingress, reason });
+                            break 'packet;
+                        }
                         Ok(Some(member)) => member,
                         Ok(None) => {
                             packet.consume(crate::ConsumeReason::BridgeFlooded);
@@ -10839,6 +10872,7 @@ mod tests {
             (265, "SRV6_TO_ROUTER"),
             (266, "SRV6_NO_ROUTE"),
             (267, "SRV6_MTU_EXCEEDED"),
+            (268, "BRIDGE_MEMBER_MTU_EXCEEDED"),
         ];
         let actual = DropReason::ALL;
         assert_eq!(actual.len(), expected.len());
@@ -10848,7 +10882,7 @@ mod tests {
             assert_eq!(DropReason::from_code(discriminant), Some(*reason));
         }
         assert_eq!(DropReason::from_code(0), None);
-        assert_eq!(DropReason::from_code(268), None);
+        assert_eq!(DropReason::from_code(269), None);
     }
 
     /// `DropReason::ALL` lists every declared variant: a new variant fails
