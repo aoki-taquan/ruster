@@ -207,7 +207,8 @@ pub fn reload(path: &Path) -> Result<bool, String> {
         }
         Err(e) => return Err(at(e)),
     };
-    stream.set_read_timeout(Some(RELOAD_LIMIT)).map_err(at)?;
+    // One limit for the whole exchange, not for each read.
+    let until = std::time::Instant::now() + RELOAD_LIMIT;
     stream.set_write_timeout(Some(RELOAD_LIMIT)).map_err(at)?;
     stream
         .write_all(br#"{ "command": "config-reload" }"#)
@@ -217,6 +218,11 @@ pub fn reload(path: &Path) -> Result<bool, String> {
     // Kea closes the connection after its answer; it is read until then, or until
     // it is a whole JSON object.
     loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(at(std::io::ErrorKind::TimedOut.into()));
+        }
+        stream.set_read_timeout(Some(left)).map_err(at)?;
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {

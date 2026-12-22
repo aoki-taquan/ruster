@@ -71,6 +71,8 @@ pub struct Agent {
     clients: BTreeMap<(String, Ipv6Addr), ([u8; 6], u64)>,
     now_ms: u64,
     retry_at: u64,
+    /// The last error of binding that was logged.
+    bind_error: Option<String>,
     pub counters: Counters,
     buf: Vec<u8>,
     message: Vec<u8>,
@@ -90,6 +92,7 @@ impl Agent {
             clients: BTreeMap::new(),
             now_ms: 0,
             retry_at: 0,
+            bind_error: None,
             counters: Counters::default(),
             buf: vec![0; MAX_MESSAGE],
             message: Vec::new(),
@@ -174,7 +177,14 @@ impl Agent {
                     }
                     // Tried again later: the kernel may not have the address yet.
                     Err(error) if error.kind() == ErrorKind::AddrNotAvailable => {}
-                    Err(error) => eprintln!("ruster-kea: binding {at}: {error}"),
+                    // Said once, not every second, while it stays the same.
+                    Err(error) => {
+                        let text = format!("binding {at}: {error}");
+                        if self.bind_error.as_deref() != Some(&text) {
+                            eprintln!("ruster-kea: {text}");
+                            self.bind_error = Some(text);
+                        }
+                    }
                 }
             }
             self.retry_at = now_ms + BIND_RETRY_MS;

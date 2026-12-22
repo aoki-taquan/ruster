@@ -188,7 +188,11 @@ impl Bridge {
         let mut next = self.path.clone().into_os_string();
         next.push(".next");
         let at = |e: std::io::Error| format!("{}: {e}", self.path.display());
-        std::fs::write(&next, text).map_err(at)?;
+        // On the disk before it takes the name: a power loss leaves the old file or
+        // the new one, not an empty one.
+        let mut file = std::fs::File::create(&next).map_err(at)?;
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(at)?;
+        file.sync_all().map_err(at)?;
         std::fs::rename(&next, &self.path).map_err(at)
     }
 
