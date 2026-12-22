@@ -76,6 +76,12 @@ pub fn config(frr: &Frr, include: &str, fpm_port: u16) -> Result<String, String>
     };
     let mut out = format!("{HEADER}\nfpm address 127.0.0.1{port}\nno fpm use-next-hop-groups\n");
     if let Some(bgp) = &frr.bgp {
+        if let Some(vrf) = bgp.vrf.first() {
+            return Err(format!(
+                "bgp vrf {:?}: BGP in a VRF is not taken yet",
+                vrf.name
+            ));
+        }
         router_bgp(&mut out, bgp, &frr.connected)?;
     }
     crate::isis_ospf::write(&mut out, frr)?;

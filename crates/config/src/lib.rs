@@ -300,6 +300,17 @@
 //!                              # member: one VNI a bridge, VNIs up to 65535, and
 //!                              # with srv6-evpn only that one VNI
 //!
+//! [[bgp.vrf]]                  # optional: BGP in another VRF, with its own
+//! name = "red"                 # sessions and routes; a VRF some interface is in
+//! as = 65010                   # optional: the AS number of [bgp] when left out
+//! router-id = "10.9.0.1"       # optional: the first ipv4 address of the VRF's
+//!                              # enabled interfaces when left out
+//! networks = ["10.9.0.0/24"]   # optional, as for [bgp]
+//!
+//! [[bgp.vrf.neighbor]]         # as [[bgp.neighbor]], without evpn; an address
+//! address = "10.9.0.10"        # reached in this VRF
+//! remote-as = 65020
+//!
 //! [isis]                       # optional: IS-IS in the default VRF, run by the
 //!                              # routing-daemon on the TAP rp-<interface>
 //! net = "49.0001.1921.6800.1001.00"  # the area, the system ID and NSEL 00
@@ -546,6 +557,17 @@
 //! remote-as = 65002
 //! description = []             # none or one
 //!
+//! [[bgp.vrf]]                  # one per VRF other than default; not written when
+//! name = "red"                 # there is none
+//! as = 65001
+//! router-id = "10.9.0.1"
+//! networks = []
+//!
+//! [[bgp.vrf.neighbor]]         # as [[bgp.neighbor]]
+//! address = "10.9.0.10"
+//! remote-as = 65010
+//! description = []
+//!
 //! [[isis]]                     # none or one
 //! net = "49.0001.1921.6800.1001.00"
 //! level = "level-1-2"
@@ -617,6 +639,7 @@ mod srv6;
 
 use serde::{Deserialize, Serialize};
 
+pub use bgp::BgpVrf;
 pub use bgp::{
     frr_part, parse_frr_part, tap_device, Bgp, BgpNeighbor, Connected, EvpnVni, Frr, TAP_PREFIX,
 };

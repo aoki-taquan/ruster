@@ -1,4 +1,4 @@
-//! `[bgp]`: BGP, which FRR's bgpd speaks and `ruster-frr` configures.
+//! `[bgp]`: BGP, which the routing daemon speaks and its bridge configures.
 
 use serde::{Deserialize, Serialize};
 
@@ -6,7 +6,7 @@ use ruster_proto::table::DEFAULT_VRF;
 
 use crate::{Interface, Isis, Ospf, VERSION};
 
-/// BGP in the default VRF, every value given.
+/// BGP, every value given: in the default VRF, and in the VRFs of `vrf`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Bgp {
@@ -20,6 +20,26 @@ pub struct Bgp {
     /// None or one: a file of FRR settings that ruster-frr adds to FRR's
     /// configuration as it is (route-maps and the like).
     pub include: Vec<String>,
+    pub neighbor: Vec<BgpNeighbor>,
+    /// BGP in the other VRFs, one each. Not written when there is none, so that a
+    /// ruster from before still reads the lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vrf: Vec<BgpVrf>,
+}
+
+/// BGP in one VRF other than the default one, every value given: its own
+/// sessions and routes, apart from the other VRFs'.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct BgpVrf {
+    /// The VRF.
+    pub name: String,
+    /// The router's AS number in this VRF.
+    #[serde(rename = "as")]
+    pub asn: u32,
+    pub router_id: String,
+    /// The prefixes it announces in this VRF.
+    pub networks: Vec<String>,
     pub neighbor: Vec<BgpNeighbor>,
 }
 
@@ -84,6 +104,22 @@ pub(crate) struct BgpEntry {
     include: Option<String>,
     #[serde(default)]
     neighbor: Vec<NeighborEntry>,
+    #[serde(default)]
+    vrf: Vec<VrfEntry>,
+}
+
+/// `[[bgp.vrf]]` of `ruster.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct VrfEntry {
+    name: String,
+    #[serde(rename = "as")]
+    asn: Option<u32>,
+    router_id: Option<String>,
+    #[serde(default)]
+    networks: Vec<String>,
+    #[serde(default)]
+    neighbor: Vec<NeighborEntry>,
 }
 
 #[derive(Deserialize)]
@@ -95,21 +131,16 @@ struct NeighborEntry {
     evpn: Option<bool>,
 }
 
-/// `[bgp]`: the router ID is the first IPv4 address of the default VRF's interfaces
-/// when not given.
+/// `[bgp]`: the router ID is the first IPv4 address of the VRF's interfaces when
+/// not given, and a VRF has the AS number of `[bgp]` when it gives none.
 pub(crate) fn resolve(entry: BgpEntry, interfaces: &[Interface]) -> Result<Bgp, String> {
     let router_id = match entry.router_id {
         Some(id) => id,
         None => first_ipv4(interfaces)
             .ok_or("bgp: give router-id; no interface of the default VRF has an ipv4 address")?,
     };
-    Ok(Bgp {
-        asn: entry.asn,
-        router_id,
-        networks: entry.networks,
-        include: entry.include.into_iter().collect(),
-        neighbor: entry
-            .neighbor
+    let neighbors = |entries: Vec<NeighborEntry>| {
+        entries
             .into_iter()
             .map(|n| BgpNeighbor {
                 address: n.address,
@@ -117,16 +148,48 @@ pub(crate) fn resolve(entry: BgpEntry, interfaces: &[Interface]) -> Result<Bgp, 
                 description: n.description.into_iter().collect(),
                 evpn: n.evpn.unwrap_or(false),
             })
-            .collect(),
+            .collect()
+    };
+    let mut vrf = Vec::new();
+    for v in entry.vrf {
+        let router_id = match v.router_id {
+            Some(id) => id,
+            None => first_ipv4_of(interfaces, &v.name).ok_or_else(|| {
+                format!(
+                    "bgp vrf {:?}: give router-id; no interface of the VRF has an ipv4 address",
+                    v.name
+                )
+            })?,
+        };
+        vrf.push(BgpVrf {
+            name: v.name,
+            asn: v.asn.unwrap_or(entry.asn),
+            router_id,
+            networks: v.networks,
+            neighbor: neighbors(v.neighbor),
+        });
+    }
+    Ok(Bgp {
+        asn: entry.asn,
+        router_id,
+        networks: entry.networks,
+        include: entry.include.into_iter().collect(),
+        neighbor: neighbors(entry.neighbor),
+        vrf,
     })
 }
 
 /// The first IPv4 address of the default VRF's enabled interfaces: the router ID
 /// when none is given.
 pub(crate) fn first_ipv4(interfaces: &[Interface]) -> Option<String> {
+    first_ipv4_of(interfaces, DEFAULT_VRF)
+}
+
+/// The first IPv4 address of the enabled interfaces of `vrf`.
+fn first_ipv4_of(interfaces: &[Interface], vrf: &str) -> Option<String> {
     interfaces
         .iter()
-        .filter(|i| i.vrf == DEFAULT_VRF && i.enabled)
+        .filter(|i| i.vrf == vrf && i.enabled)
         .flat_map(|i| &i.ipv4)
         .find_map(|a| a.split_once('/').map(|(a, _)| a.to_owned()))
 }

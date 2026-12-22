@@ -100,6 +100,12 @@ pub fn config(routing: &Frr, include: &str, run_dir: &str) -> Result<String, Str
     out.push_str("protocol device {}\n");
     let mut evpn = Vec::new();
     if let Some(bgp) = &routing.bgp {
+        if let Some(vrf) = bgp.vrf.first() {
+            return Err(format!(
+                "bgp vrf {:?}: BGP in a VRF is not taken yet",
+                vrf.name
+            ));
+        }
         evpn = evpn_of(bgp, &routing.evpn)?;
         out.push_str(NEXT_HOP_TABLES);
         write_evpn(&mut out, bgp, &evpn)?;

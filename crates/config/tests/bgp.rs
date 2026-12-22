@@ -83,3 +83,44 @@ fn the_frr_part_holds_bgp_and_the_connected_prefixes() {
     assert!(parse_frr_part(&two).unwrap_err().contains("at most one"));
     assert!(parse_frr_part(&text.replacen("version = 1", "version = 2", 1)).is_err());
 }
+
+/// `[[bgp.vrf]]`: the AS number of `[bgp]` and the first address of the VRF's
+/// interfaces when left out; the lock form has it only when there is one.
+#[test]
+fn bgp_in_a_vrf_takes_its_as_from_bgp_and_its_router_id_from_the_vrf() {
+    let top = format!("{WAN}\n[bgp]\nas = 65001\n");
+    let plain = resolve(&top).unwrap();
+    let text = plain.to_text();
+    assert!(!text.contains("bgp.vrf"), "{text}");
+
+    let red = "\n[[bgp.vrf]]\nname = \"red\"\nnetworks = [\"10.9.0.0/24\"]\n\n\
+               [[bgp.vrf.neighbor]]\naddress = \"10.9.0.10\"\nremote-as = 65020\n";
+    let lock = resolve(&format!("{top}{red}")).unwrap();
+    let [vrf] = &lock.bgp[0].vrf[..] else {
+        panic!("{:?}", lock.bgp)
+    };
+    assert_eq!((vrf.name.as_str(), vrf.asn), ("red", 65001));
+    assert_eq!(vrf.router_id, "10.9.0.1", "red's address");
+    assert_eq!(vrf.networks, ["10.9.0.0/24"]);
+    assert_eq!(vrf.neighbor[0].remote_as, 65020);
+    // Its own values, and the lock form read back.
+    let own = red.replace(
+        "name = \"red\"\n",
+        "name = \"red\"\nas = 65010\nrouter-id = \"192.0.2.9\"\n",
+    );
+    let lock = resolve(&format!("{top}{own}")).unwrap();
+    assert_eq!(lock.bgp[0].vrf[0].asn, 65010);
+    assert_eq!(lock.bgp[0].vrf[0].router_id, "192.0.2.9");
+    assert_eq!(parse_lock(&lock.to_text()).unwrap(), lock);
+    // A VRF without an IPv4 address needs its router ID given.
+    let error = resolve(&format!("{top}\n[[bgp.vrf]]\nname = \"blue\"\n")).unwrap_err();
+    assert!(
+        error.contains("bgp vrf \"blue\": give router-id"),
+        "{error}"
+    );
+    let error = resolve(&format!(
+        "{top}\n[[bgp.vrf]]\nname = \"red\"\nevpn = true\n"
+    ))
+    .unwrap_err();
+    assert!(error.contains("unknown"), "{error}");
+}

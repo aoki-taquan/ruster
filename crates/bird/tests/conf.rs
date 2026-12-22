@@ -40,6 +40,7 @@ fn bgp() -> Bgp {
                 evpn: false,
             },
         ],
+        vrf: Vec::new(),
     }
 }
 
@@ -463,4 +464,19 @@ fn two_vnis_get_a_protocol_evpn_and_a_vlan_id_each() {
     srv6.bridge = "br1".into();
     part.evpn = vec![evpn_vni("vxlan"), srv6];
     assert!(config(&part, "", "/run/ruster").is_err());
+}
+
+/// BGP in a VRF is refused, with the VRF's name, rather than left out.
+#[test]
+fn bgp_in_a_vrf_is_refused() {
+    let mut with_vrf = bgp();
+    with_vrf.vrf.push(ruster_config::BgpVrf {
+        name: "red".into(),
+        asn: 65001,
+        router_id: "10.9.0.1".into(),
+        networks: Vec::new(),
+        neighbor: Vec::new(),
+    });
+    let error = config(&routing(Some(with_vrf)), "", "/run/ruster").unwrap_err();
+    assert_eq!(error, "bgp vrf \"red\": BGP in a VRF is not taken yet");
 }
