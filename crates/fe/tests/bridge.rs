@@ -591,8 +591,8 @@ fn a_vlan_member_is_checked_by_its_own_mtu_without_the_tag() {
     assert_eq!(ports(&bench.send(P1, fits, 0)), vec![P2, WAN]);
     assert_eq!(ports(&bench.send(P1, long, 1)), vec![P2]);
     assert_eq!(bench.fe.counters().bridge_member_too_big, 1);
-    // From VLAN 10, 1510 bytes without the tag: p1 carries it.
-    let mut tagged = udp_of(1510, H1, H2, [192, 0, 2, 20], [192, 0, 2, 10]);
+    // From VLAN 10, 1514 bytes without the tag: p1 carries it.
+    let mut tagged = udp_of(1514, H1, H2, [192, 0, 2, 20], [192, 0, 2, 10]);
     let untagged = tagged.clone();
     tagged.splice(12..12, [0x81, 0x00, 0x00, 0x0a]);
     assert_eq!(bench.send(WAN, tagged, 2), vec![(P1, untagged)]);

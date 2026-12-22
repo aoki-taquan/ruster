@@ -1210,11 +1210,13 @@ where
         Ok(())
     }
 
-    /// Sets the longest Ethernet frame (header included, without a VLAN tag's four
-    /// bytes more) each port carries, in the ports' order: from then on tables with
-    /// an interface on a port whose MTU needs longer frames are refused. Without
-    /// this, and for a port past the end of `frames`, any MTU is taken.
+    /// Sets the longest Ethernet frame each port carries (its header and a VLAN tag
+    /// are part of that length), in the ports' order: from then on tables with an
+    /// interface on a port whose MTU needs longer frames are refused. Without this,
+    /// and for a port past the end of `frames`, any MTU is taken. Only before
+    /// [`Fe::detach_control`].
     pub fn set_port_frames(&mut self, frames: Vec<u32>) {
+        debug_assert!(self.control.is_some(), "the control task is detached");
         if let Some(control) = &mut self.control {
             control.builder.port_frames = frames;
         }
