@@ -1548,3 +1548,42 @@ fn hairpinned_datagram_above_the_inside_mtu_commits_no_inbound_half() {
         assert_hairpin(&mut world, &packet, H2_MAC, (PUBLIC, public1), (H2, P2));
     }
 }
+
+/// An inside host reaches a static mapping (port forwarding) by the public
+/// address, whatever the filtering: the server sees the client's external
+/// endpoint, and its answer comes back from the static mapping's port.
+#[test]
+fn udp_hairpin_to_a_static_mapping_and_back() {
+    const SERVICE: u16 = 53;
+    let mut world = World::new(Nat44Filtering::AddressAndPortDependent, true, None);
+    let fixed = ruster_core::Nat44StaticMappings::new(&[ruster_core::Nat44StaticMapping {
+        internal_address: H2,
+        internal_port: P2,
+        external_port: SERVICE,
+    }])
+    .unwrap();
+    world.udp.install_static_mappings(fixed).unwrap();
+
+    let packet = udp_frame(H1, PUBLIC, P1, SERVICE);
+    world.run(LAN, packet.clone());
+    let tx = world.io.pop_tx().expect("hairpinned packet");
+    let public1 = u16::from_be_bytes([tx.bytes[34], tx.bytes[35]]);
+    assert!((FIRST_PORT..=LAST_PORT).contains(&public1));
+    assert_eq!(tx.egress, LAN);
+    assert_eq!(&tx.bytes[0..6], &H2_MAC.0);
+    assert_eq!(&tx.bytes[26..30], &PUBLIC.octets());
+    assert_eq!(&tx.bytes[30..34], &H2.octets());
+    assert_eq!(&tx.bytes[36..38], &P2.to_be_bytes());
+    // Again, now that the client's port is known: every field.
+    world.run(LAN, packet.clone());
+    assert_hairpin(&mut world, &packet, H2_MAC, (PUBLIC, public1), (H2, P2));
+
+    let answer = udp_frame(H2, PUBLIC, P2, public1);
+    world.run(LAN, answer.clone());
+    assert_hairpin(&mut world, &answer, H1_MAC, (PUBLIC, SERVICE), (H1, P1));
+    assert_eq!(
+        world.udp.counters().mappings_created,
+        1,
+        "the client's only"
+    );
+}
