@@ -248,6 +248,19 @@ wait "$udp_server" || true
 [[ "$(cat "$work/udp.txt")" == none ]] || fail "UDP from the LAN passed the firewall"
 echo "ok: the firewall drops LAN UDP, which no rule accepts"
 
+# The drops are counted: by reason, and in the firewall's own counts.
+counted=""
+for _ in $(seq 1 5); do
+  show=$(nsx "$router" "$bin/ruster" --run-dir "$run_dir" show 2>/dev/null || true)
+  counted=$(grep -E "^drop FIREWALL_DEFAULT_DENIED [1-9]" <<<"$show" || true)
+  [[ -n "$counted" ]] && break
+  sleep 1
+done
+[[ -n "$counted" ]] || fail "ruster show has no count of what the firewall dropped: $show"
+grep -qE "^firewall denied-default [1-9]" <<<"$show" || fail "ruster show has no firewall counts: $show"
+grep -qE "^firewall allowed-new [1-9]" <<<"$show" || fail "the firewall counted nothing it let through: $show"
+echo "ok: ruster show counts what the firewall dropped: $counted"
+
 # Port forwarding: the WAN host reaches the LAN host's port 2223 at the router's
 # port 8443, and the LAN host sees who it is.
 nsx "$lan" python3 -c '

@@ -226,6 +226,15 @@ FEが作る状態（読むだけ）: 分類ごとの受け渡し数と捨てた�
 | 各表の使用量と容量 | `ruster-fe`の状態 |
 | 捨てた理由ごとのパケットの数、firewallの数 | `ruster-fe`の状態（`counters/counter`）。グループと名前で引く一つの数で、`ruster show`には「グループ 名前 数」の行で出る |
 
+`counters/counter`のグループは三つある。数はworkerごとに持ち、worker 0が1秒ごとに足し合わせて表へ書く。
+FEが起動し直すと0から。
+
+| グループ | 名前 | 出るもの |
+|---|---|---|
+| `drop` | 転送が捨てた理由（`ROUTE_MISS`、`FIREWALL_DEFAULT_DENIED`など） | 0でないものだけ |
+| `fe-drop` | 転送の外でFEが捨てたもの（`to-kernel`、`from-kernel`、`handed-to-owner`など） | 0でないものだけ |
+| `firewall` | 通した数（`allowed-new`、`allowed-established`）、止めた数（`denied-by-rule`、`denied-default`、`invalid-packets`、`state-full`）、追っている通信（`states`、`states-capacity`、`states-expired`、`states-revoked`） | 規則がある間は全部（0も）。規則が初めて入ったときから数える |
+
 ## 通知
 
 FEからCEへ、Observeで届く。

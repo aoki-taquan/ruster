@@ -843,8 +843,14 @@ const COUNTS_EVERY_MS: u64 = 1_000;
 impl Counts {
     /// The counts to send, when they changed and the last were sent long enough
     /// ago: the packets dropped by reason, summed over the workers, and what the
-    /// FE itself dropped outside the forwarding (`fe`). Only those above zero.
-    fn due(&mut self, now_ms: u64, fe: &FeCounters) -> Option<Vec<Count>> {
+    /// FE itself dropped outside the forwarding (`fe`), only those above zero;
+    /// and every count of the firewall, while there is one.
+    fn due(
+        &mut self,
+        now_ms: u64,
+        fe: &FeCounters,
+        firewall: Option<&firewall::Firewall>,
+    ) -> Option<Vec<Count>> {
         if now_ms.saturating_sub(self.sent_ms) < COUNTS_EVERY_MS {
             return None;
         }
@@ -882,6 +888,14 @@ impl Counts {
                 .filter(|&(_, dropped)| dropped > 0)
                 .map(|(name, dropped)| ("fe-drop", name, dropped)),
         );
+        if let Some(firewall) = firewall {
+            counts.extend(
+                firewall
+                    .counts()
+                    .into_iter()
+                    .map(|(name, count)| ("firewall", name, count)),
+            );
+        }
         if counts == self.sent {
             return None;
         }
@@ -1429,7 +1443,8 @@ where
         if let Some(counters) = self.srv6.due(now_ms) {
             let _ = self.to_control.send(FromWorker::Srv6Counters(counters));
         }
-        if let Some(counts) = self.counts.due(now_ms, &self.counters) {
+        let firewall = self.firewall.as_ref();
+        if let Some(counts) = self.counts.due(now_ms, &self.counters, firewall) {
             let _ = self.to_control.send(FromWorker::Counts(counts));
         }
         self.tell_learned(now_ms);
