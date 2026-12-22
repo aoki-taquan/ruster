@@ -635,6 +635,11 @@ impl Client {
         self.conn.is_closed()
     }
 
+    /// Closes the connection: what was asked and not answered is given up.
+    pub fn close(&mut self) {
+        self.conn.close();
+    }
+
     fn request(&mut self, code: Code, path: &[&str], observe: Option<u32>, payload: &[u8]) -> u32 {
         let token = self.next_token;
         self.next_token = self.next_token.wrapping_add(1);

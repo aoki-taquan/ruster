@@ -19,6 +19,13 @@
 //! A refused PUT is handled like a refusal from the FE, ribd or neighd: if it is for
 //! a new configuration from `ruster apply`, confd puts the configuration before back
 //! ([`crate::apply`]), which for the refusing process is the part it already holds.
+//! A part that stays refused (one put when the process connected, or after a source's
+//! values changed) is put again [`crate::RESYNC_END_RETRY_MS`] later: what it was
+//! refused for may have gone. Each refusal in a row doubles the wait, up to about
+//! 10 minutes.
+//!
+//! A connection that has not named its module is dropped when
+//! [`MAX_UNNAMED`] newer ones wait on the same socket.
 //!
 //! A check is the candidate step of `docs/design/router-box.md`, "反映の流れ": the
 //! process works out what the part would change against what it holds now (its
@@ -205,6 +212,12 @@ struct Taker {
     in_flight: Vec<(u32, u64, String)>,
     /// The token of the check waiting for an answer, if one is.
     checking: Option<u32>,
+    /// The process refused a part; when. It is put again after a while.
+    refused_at: Option<u64>,
+    /// How many times in a row it refused: each time the wait doubles.
+    refusals: u32,
+    /// Since when the process owes an answer to a PUT, if it does.
+    owes_since: Option<u64>,
 }
 
 impl Taker {
@@ -281,8 +294,12 @@ impl Parts {
     pub(crate) fn attach(&mut self, module: Module, stream: UnixStream) -> io::Result<()> {
         // Counted per socket, so that a process that may open one socket cannot keep
         // the others' processes out.
+        // When the socket has its number, the oldest that has not named its module
+        // goes: one that connects and says nothing does not keep the process out.
         if self.unnamed.iter().filter(|(m, _)| *m == module).count() >= MAX_UNNAMED {
-            return Err(io::Error::other("too many connections"));
+            if let Some(oldest) = self.unnamed.iter().position(|(m, _)| *m == module) {
+                self.unnamed.remove(oldest);
+            }
         }
         self.unnamed.push((module, Connection::new(stream, LIMIT)?));
         Ok(())
@@ -335,6 +352,26 @@ impl Parts {
             .all(|t| t.conn.is_closed() || t.in_flight.is_empty())
     }
 
+    /// True while a connected process owes an answer to a PUT, for less than
+    /// [`crate::apply::GIVE_UP_MS`].
+    pub(crate) fn awaits_answers(&self, now_ms: u64) -> bool {
+        self.takers.values().any(|t| {
+            !t.conn.is_closed()
+                && !t.in_flight.is_empty()
+                && t.owes_since
+                    .is_none_or(|since| now_ms.saturating_sub(since) < crate::apply::GIVE_UP_MS)
+        })
+    }
+
+    /// Closes the connections whose process has not answered a part put to it.
+    pub(crate) fn close_unanswered(&mut self) {
+        for taker in self.takers.values_mut() {
+            if !taker.in_flight.is_empty() {
+                taker.conn.close();
+            }
+        }
+    }
+
     /// The modules whose process was connected and went away.
     pub(crate) fn closed(&self) -> Vec<Module> {
         self.takers
@@ -351,8 +388,14 @@ impl Parts {
             .is_some_and(|t| !t.conn.is_closed())
     }
 
-    pub(crate) fn step(&mut self, config: &Config, generation: u64) -> (Progress, Vec<Refusal>) {
+    pub(crate) fn step(
+        &mut self,
+        config: &Config,
+        generation: u64,
+        now_ms: u64,
+    ) -> (Progress, Vec<Refusal>) {
         let mut busy = false;
+        let mut wake_at = None;
         let mut named = Vec::new();
         let mut index = 0;
         while index < self.unnamed.len() {
@@ -365,11 +408,14 @@ impl Parts {
                 busy = true;
                 module = name(conn, &request, *socket);
             }
+            busy |= conn.take_more();
             busy |= conn.pump().unwrap_or(false);
-            if let Some(module) = module {
-                named.push((module, self.unnamed.swap_remove(index).1));
+            // One that named its module and went away does not take the place of
+            // the process connected now.
+            if let Some(module) = module.filter(|_| !conn.is_closed()) {
+                named.push((module, self.unnamed.remove(index).1));
             } else if self.unnamed[index].1.is_closed() {
-                self.unnamed.swap_remove(index);
+                self.unnamed.remove(index);
             } else {
                 index += 1;
             }
@@ -381,6 +427,9 @@ impl Parts {
                 held: None,
                 in_flight: Vec::new(),
                 checking: None,
+                refused_at: None,
+                refusals: 0,
+                owes_since: None,
             };
             // A process that started again does not answer the older one's check.
             if self.checked.get(&module) == Some(&Checked::NoAnswer) {
@@ -435,9 +484,38 @@ impl Parts {
                 let (_, generation, part) = taker.in_flight.remove(at);
                 if message.code.class() == 2 {
                     taker.held = Some(part);
+                    taker.refused_at = None;
+                    taker.refusals = 0;
                 } else {
                     let reason = String::from_utf8_lossy(&message.payload).into_owned();
                     refusals.push((*module, reason, generation));
+                    taker.refused_at = Some(now_ms);
+                    taker.refusals = taker.refusals.saturating_add(1);
+                }
+            }
+            if taker.in_flight.is_empty() {
+                taker.owes_since = None;
+            } else {
+                taker.owes_since.get_or_insert(now_ms);
+            }
+            // A refused part goes again after a while, though nothing changed: what
+            // it was refused for may have gone. Each refusal in a row doubles the
+            // wait (taking a part may restart the software behind the process).
+            // Generation 0: no `ruster apply` waits on it.
+            if let Some(at) = taker.refused_at {
+                let wait = crate::RESYNC_END_RETRY_MS << taker.refusals.saturating_sub(1).min(6);
+                let retry_at = at.saturating_add(wait);
+                if taker.conn.is_closed() {
+                    taker.refused_at = None;
+                } else if now_ms < retry_at {
+                    wake_at = Some(wake_at.map_or(retry_at, |w: u64| w.min(retry_at)));
+                } else if taker.in_flight.is_empty() {
+                    taker.refused_at = None;
+                    let part = module.part(config);
+                    if taker.held.as_ref() != Some(&part) {
+                        taker.put(*module, part, 0);
+                        busy = true;
+                    }
                 }
             }
             busy |= taker.conn.take_more();
@@ -446,7 +524,7 @@ impl Parts {
                 self.checked.insert(*module, Checked::NotConnected);
             }
         }
-        (Progress::busy(busy), refusals)
+        (Progress { busy, wake_at }, refusals)
     }
 }
 

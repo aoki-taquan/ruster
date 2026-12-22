@@ -243,6 +243,8 @@ struct Peer {
     /// with the next change, or [`RESYNC_END_RETRY_MS`] after this (what the peer
     /// refused for may have gone).
     patch_refused: Option<Option<u64>>,
+    /// Since when the peer owes an answer, if it does.
+    owes_since: Option<u64>,
 }
 
 /// The control process (`<run>/kea/punt.sock`) that DHCP frames are handed to.
@@ -343,6 +345,8 @@ pub struct Confd {
     sources: source::Sources,
     /// Counts the changes of the sources' values.
     values_changed: u64,
+    /// The time of the last step.
+    now_ms: u64,
     counters: ConfdCounters,
     /// Counts [`Confd::set_config`] calls; each patch carries the one it came from.
     generation: u64,
@@ -364,6 +368,7 @@ impl Confd {
         Self {
             sources: source::Sources::new(&config.sources),
             values_changed: 0,
+            now_ms: 0,
             current: config.clone(),
             config,
             fe: None,
@@ -458,6 +463,21 @@ impl Confd {
         self.sources.dns(name)
     }
 
+    /// Closes the connection of every process that has not answered what was sent
+    /// to it, so that the next change is not held up by it for good. It gets
+    /// everything again when it is connected again.
+    pub fn close_unanswered(&mut self) {
+        for peer in [&mut self.fe, &mut self.ribd, &mut self.neighd]
+            .into_iter()
+            .flatten()
+        {
+            if !peer.in_flight.is_empty() || peer.resync_end.is_some() {
+                peer.client.close();
+            }
+        }
+        self.parts.close_unanswered();
+    }
+
     /// The peers whose connection closed. Connecting again sends everything again;
     /// a [`PeerKind::Part`] process connects again by itself.
     pub fn closed(&self) -> Vec<PeerKind> {
@@ -506,6 +526,24 @@ impl Confd {
                 peer.client.is_closed() || (peer.in_flight.is_empty() && peer.resync_end.is_none())
             })
             && self.parts.settled()
+    }
+
+    /// True while a connected process owes an answer and has not owed it for
+    /// [`apply::GIVE_UP_MS`]: a new configuration waits for these answers. One that
+    /// has said nothing for that long does not hold a new configuration up.
+    pub fn awaits_answers(&self) -> bool {
+        let fresh = |since: Option<u64>| {
+            since.is_none_or(|since| self.now_ms.saturating_sub(since) < apply::GIVE_UP_MS)
+        };
+        [&self.fe, &self.ribd, &self.neighd]
+            .into_iter()
+            .flatten()
+            .any(|peer| {
+                !peer.client.is_closed()
+                    && (!peer.in_flight.is_empty() || peer.resync_end.is_some())
+                    && fresh(peer.owes_since)
+            })
+            || self.parts.awaits_answers(self.now_ms)
     }
 
     /// The processes that are not connected now: of those that take a module's
@@ -575,6 +613,7 @@ impl Confd {
             resync_end: None,
             resync_end_refused: None,
             patch_refused: None,
+            owes_since: None,
         };
         if peer.held {
             if !desired.is_empty() {
@@ -1046,6 +1085,22 @@ fn send_diff(
         }
     }
     if changes.is_empty() {
+        // Nothing to send, so no accepted send to wait for: the resync-end that
+        // waits for one goes now (after a refusal, when nothing is wanted).
+        if peer.resync_open
+            && !peer.held
+            && peer.in_flight.is_empty()
+            && peer.resync_end.is_none()
+            && peer.resync_end_refused.is_none()
+            && peer.patch_refused.is_none()
+        {
+            peer.resync_end = Some(peer.client.resync_end());
+            peer.resync_end_refused = None;
+            peer.resync_open = false;
+            if peer.says_done {
+                peer.client.sync_done();
+            }
+        }
         return;
     }
     if let Ok(token) = peer.client.patch(&changes) {
@@ -1056,6 +1111,17 @@ fn send_diff(
 
 impl Task for Confd {
     fn step(&mut self, now_ms: u64) -> Progress {
+        self.now_ms = now_ms;
+        for peer in [&mut self.fe, &mut self.ribd, &mut self.neighd]
+            .into_iter()
+            .flatten()
+        {
+            if peer.in_flight.is_empty() && peer.resync_end.is_none() {
+                peer.owes_since = None;
+            } else {
+                peer.owes_since.get_or_insert(now_ms);
+            }
+        }
         let waiting = self.sources.waiting();
         let (mut progress, changed) = self.sources.step(now_ms);
         if changed {
@@ -1163,7 +1229,7 @@ impl Task for Confd {
                 }
             }
         }
-        let (polled, refusals) = self.parts.step(&self.current, self.generation);
+        let (polled, refusals) = self.parts.step(&self.current, self.generation, now_ms);
         progress = progress.and(polled);
         for (module, reason, generation) in refusals {
             self.counters.patches_refused += 1;
@@ -1180,7 +1246,7 @@ impl Task for Confd {
                 PeerKind::Fe => (self.fe_tables(), &mut self.fe),
                 PeerKind::Ribd => (self.routes(), &mut self.ribd),
                 PeerKind::Neighd => (self.interface_tables(), &mut self.neighd),
-                // A part is put whole each time; nothing to send again.
+                // A refused part is put again by [`part::Parts::step`].
                 PeerKind::Part(_) => continue,
             };
             if let Some(peer) = peer {
