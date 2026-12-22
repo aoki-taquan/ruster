@@ -978,6 +978,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         bgp.as_ref(),
         lock.routing_daemon,
         &crate::bgp::evpn_vnis(&vxlan, &srv6, &bridges),
+        &vxlan,
     )?;
     // The FE takes at most this many punt classes besides its own.
     let routing = crate::isis_ospf::class_count(&Config {

@@ -244,4 +244,11 @@ fn an_evpn_neighbor_needs_bird_rs_and_one_vni_and_the_bird_part_has_it() {
     let big = one.replace("vni = 100,", "vni = 70000,");
     let error = file::parse(&big).unwrap_err();
     assert!(error.contains("at most 65535"), "{error}");
+    // The VTEPs are resolved in the default VRF only.
+    let red = one.replace(
+        "local = \"198.51.100.1\"",
+        "local = \"10.4.0.1\", underlay-vrf = \"red\"",
+    );
+    let error = file::parse(&red).unwrap_err();
+    assert!(error.contains("VXLAN of the default VRF"), "{error}");
 }

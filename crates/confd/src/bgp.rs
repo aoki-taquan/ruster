@@ -280,6 +280,7 @@ pub(crate) fn check_evpn(
     bgp: Option<&ruster_config::Bgp>,
     daemon: ruster_config::RoutingDaemon,
     vnis: &[ruster_config::EvpnVni],
+    vxlan: &[crate::vxlan::Vxlan],
 ) -> Result<(), String> {
     if !bgp.is_some_and(|b| b.neighbor.iter().any(|n| n.evpn)) {
         return Ok(());
@@ -306,6 +307,18 @@ pub(crate) fn check_evpn(
         }
         if vnis[..at].iter().any(|o| o.vni == vni.vni) {
             return Err(format!("bgp: evpn VNI {} twice", vni.vni));
+        }
+        // The routing daemon resolves the remote VTEPs in the default VRF only.
+        let elsewhere = vxlan.iter().find(|v| {
+            v.vni == vni.vni
+                && vni.encapsulation == "vxlan"
+                && v.underlay_vrf != ruster_proto::table::DEFAULT_VRF
+        });
+        if let Some(v) = elsewhere {
+            return Err(format!(
+                "bgp: evpn takes a VXLAN of the default VRF; {} has underlay-vrf {:?}",
+                v.name, v.underlay_vrf
+            ));
         }
     }
     if vnis.len() > 1 && vnis.iter().any(|v| v.encapsulation == "srv6") {

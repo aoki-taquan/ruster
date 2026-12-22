@@ -378,14 +378,15 @@ fn evpn_floods(
             .or_default()
             .extend(overlay.remotes().iter().copied());
     }
-    // The router's own SRv6 EVPN SIDs are no remote end's.
+    // The router's own SRv6 EVPN SIDs and the local address of any overlay (another
+    // VTEP of the router's) are no remote end's.
     let own: BTreeSet<IpAddr> = overlays
         .iter()
         .flat_map(|o| match o.kind {
             ruster_core::OverlayKind::Srv6Evpn {
                 unicast, multicast, ..
-            } => vec![IpAddr::from(unicast), IpAddr::from(multicast)],
-            _ => Vec::new(),
+            } => vec![IpAddr::from(unicast), IpAddr::from(multicast), o.local],
+            _ => vec![o.local],
         })
         .collect();
     for overlay in overlays.iter_mut() {
@@ -417,7 +418,9 @@ fn evpn_floods(
 /// VTEPs (configured, or taking the VNI's flooded frames) include it. A configured
 /// static address of the same bridge comes first; an address behind a VTEP the
 /// member does not have is left out (RFC 7432 asks for no such case: a VTEP that
-/// sends MAC routes of a VNI also floods in it).
+/// sends MAC routes of a VNI also floods in it). A bridge takes at most as many as
+/// it may learn (`max-learned`); those past that are left out, and frames to them
+/// are flooded.
 fn evpn_macs(
     store: &Store,
     bridges: &[(String, ruster_core::BridgeConfig)],
@@ -425,6 +428,9 @@ fn evpn_macs(
     statics: &mut Vec<ruster_core::StaticMac>,
 ) {
     let mut have: BTreeSet<(u16, [u8; 6])> = statics.iter().map(|s| (s.bridge, s.mac)).collect();
+    // How many each bridge has taken: no more than it may learn, so that one VNI's
+    // routes do not fill the table all bridges share.
+    let mut taken: BTreeMap<u16, u32> = BTreeMap::new();
     for (key, value) in store.table(sid::EVPN_MAC) {
         let (Key::EvpnMac { vni, mac }, Value::EvpnMac { vtep }) = (key, value) else {
             continue;
@@ -450,7 +456,12 @@ fn evpn_macs(
             else {
                 continue;
             };
+            let count = taken.entry(at).or_default();
+            if *count >= bridges[usize::from(at)].1.limits.max_macs {
+                continue;
+            }
             if have.insert((at, *mac)) {
+                *count += 1;
                 // A host may move here before the daemon hears of it.
                 statics.push(ruster_core::StaticMac {
                     bridge: at,
