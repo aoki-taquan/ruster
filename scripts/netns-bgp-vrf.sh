@@ -254,6 +254,22 @@ wait_route "^route red 203.0.113.0/24 via 198.51.100.10 dev r-rwan" 1 ||
   fail "red's route does not come back: $(routes)"
 echo "ok: a withdrawal in red takes only red's route"
 
+# ruster-frr starts again: zebra sends every route once more, perhaps before
+# confd's part says which VRFs there are. Both VRFs' routes are there afterwards.
+kill "${pids[4]}"; wait "${pids[4]}" 2>/dev/null || true
+start ruster-frr --reload "$work/reload" --fpm-owner "$frr_owner" "$work/router/etc/frr.conf"
+for _ in $(seq 1 200); do
+  (( $(grep -c "giving them to ribd" "$work/ruster-frr.log") == 2 )) && break
+  sleep 0.1
+done
+(( $(grep -c "giving them to ribd" "$work/ruster-frr.log") == 2 )) || fail "ruster-frr did not take zebra's routes again"
+sleep 2
+routes | grep -q "^route red 203.0.113.0/24 via 198.51.100.10 dev r-rwan" ||
+  fail "red's route is gone after ruster-frr started again: $(routes)"
+routes | grep -q "^route default 203.0.113.0/24" || fail "the default VRF's route is gone: $(routes)"
+reach "$rlan" 203.0.113.20 || fail "the red LAN host does not reach 203.0.113.20 after ruster-frr started again"
+echo "ok: ruster-frr starts again and has both VRFs' routes again"
+
 # Without BGP in red, its route leaves the FE and the default VRF's goes on.
 sed '/^\[\[bgp.vrf\]\]/,$d' "$work/router.toml" >"$work/no-vrf.toml"
 sed -i '/^router bgp 65010 vrf vrf-red/,/^exit/d' "$work/include.conf"

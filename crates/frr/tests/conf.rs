@@ -502,5 +502,8 @@ fn bgp_in_a_vrf_is_written_with_the_vrf_s_device() {
     // A name that is not one of a VRF's device is refused, with the VRF's name.
     with_vrf.vrf[0].name = "red blue".into();
     let error = config(Some(&with_vrf), &connected(), "", 2620).unwrap_err();
-    assert_eq!(error, "bgp vrf \"red blue\": not a VRF name");
+    assert!(
+        error.starts_with("bgp vrf \"red blue\": a VRF with BGP has a name of at most 11"),
+        "{error}"
+    );
 }

@@ -287,7 +287,7 @@ remote-as = 65002
 
 ここに無いBGPの設定（直結していない相手など）は、`include`で指すファイルに、選んだデーモンの書き方でそのまま書きます。
 
-`default`でないVRFのBGPは`[[bgp.vrf]]`に書きます。相手も経路もVRFごとに別で、VRFの間で経路は渡りません。`as`を省くと`[bgp]`のAS番号、`router-id`を省くとそのVRFの最初のIPv4アドレスです。`routing-daemon`がFRRのときだけ使え、bird-rsでは断ります。`include`のファイルでVRFを指すときは、kernelでの名前（`vrf-<名前>`）で`router bgp 65010 vrf vrf-mgmt`と書きます。
+`default`でないVRFのBGPは`[[bgp.vrf]]`に書きます。相手も経路もVRFごとに別で、VRFの間で経路は渡りません。`as`を省くと`[bgp]`のAS番号、`router-id`を省くとそのVRFの最初のIPv4アドレスです。`routing-daemon`がFRRのときだけ使え、bird-rsでは断ります。`include`のファイルでVRFのBGPに設定を足すときは（`[[bgp.vrf]]`に書いたVRFに限ります）、kernelでの名前（`vrf-<名前>`）で`router bgp 65010 vrf vrf-mgmt`と書きます。
 
 ```toml
 [[bgp.vrf]]

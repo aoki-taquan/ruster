@@ -86,7 +86,10 @@ pub fn config(frr: &Frr, include: &str, fpm_port: u16) -> Result<String, String>
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
                 && ruster_config::vrf_device(name).len() <= 15;
             if !fits {
-                return Err(format!("bgp vrf {name:?}: not a VRF name"));
+                return Err(format!(
+                    "bgp vrf {name:?}: a VRF with BGP has a name of at most 11 letters, digits, \
+                     `-`, `_` and `.`"
+                ));
             }
             let connected = frr.vrf_connected.get(name).map_or(&[][..], |c| &c[..]);
             let instance = (vrf.asn, &*vrf.router_id, &*vrf.networks, &*vrf.neighbor);

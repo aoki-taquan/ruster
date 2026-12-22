@@ -382,21 +382,20 @@ fn the_routes_of_a_vrf_s_table_are_that_vrf_s() {
     };
     let mut routes = Routes::new();
     routes.set_connected(&connected());
-    // Before the VRFs are known, their tables are passed over.
+    // Before the VRFs are known (zebra connected before confd's part came), a
+    // route of red's table is not given.
     assert_eq!(
         routes.take(&in_table("red", "10.1.0.0", "198.51.100.10")),
         None
     );
     assert_eq!(routes.passed_over, 1);
-    assert!(routes.set_vrfs(&vrfs).is_empty());
-
-    let red = routes.take(&in_table("red", "10.1.0.0", "198.51.100.10"));
+    // zebra sends a route once: it was held, and is given now that red is known.
     assert_eq!(
-        red,
-        Some(Change::set(
+        routes.set_vrfs(&vrfs),
+        vec![Change::set(
             key_in("red", "10.1.0.0"),
             forward(&[("r-red", "198.51.100.10")])
-        ))
+        )]
     );
     // The same prefix in the default VRF and in blue is another route. blue has
     // no prefix the gateway is on: ribd resolves it.
@@ -457,11 +456,11 @@ fn the_routes_of_a_vrf_s_table_are_that_vrf_s() {
         routes.take(&in_table("red", "10.3.0.0", "198.51.100.10")),
         None
     );
-    // Stale routes of every VRF are swept, each as its own VRF's.
+    // Stale routes of every VRF are swept, each as its own VRF's; red's, which
+    // ribd does not have, without a word.
     routes.mark_stale();
-    let mut swept = routes.sweep();
-    swept.sort_by_key(|c| format!("{:?}", c.key));
-    assert_eq!(swept.len(), 2);
+    let swept = routes.sweep();
+    assert_eq!(swept.len(), 2, "{swept:?}");
     assert!(swept.contains(&Change::delete(key_in("blue", "10.1.0.0"))));
     assert!(swept.contains(&Change::delete(key("10.1.0.0", 16))));
 }
