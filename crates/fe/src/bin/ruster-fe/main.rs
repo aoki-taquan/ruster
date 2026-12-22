@@ -184,8 +184,7 @@ fn run() -> Result<(), String> {
     let args = args()?;
     signal::install().map_err(|name| format!("installing the {name} handler"))?;
     if args.af_packet {
-        let io = af_packet::open(&args.devices)?;
-        let frames = port_frames(&args, |port| Some(io.port_stats(port)?.max_frame));
+        let (io, frames) = af_packet::open(&args.devices)?;
         serve(io, &mut [], af_packet::Waiter::default(), &args, frames)
     } else {
         let mut sessions = af_xdp::open_sessions(&args.devices, args.xdp, args.workers)?;
