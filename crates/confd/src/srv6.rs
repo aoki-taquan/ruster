@@ -19,7 +19,12 @@
 //!
 //! Deviations: the SIDs, End.DX2's too, are in the default VRF, the locator is not
 //! announced (no IS-IS or OSPF SRv6 extensions), and the source must be an address
-//! given to an interface of the default VRF.
+//! given to an interface of the default VRF in the configuration (not one that
+//! comes from a delegated prefix). The VRF of an End.DT SID or of a policy must have
+//! an interface. A locator inside an interface's prefix is taken, though neighbors
+//! on that link get no answer when they look for a SID there (the SIDs are no
+//! addresses). Routes that come later from a routing protocol or `ruster route` are
+//! not checked against the SIDs: one inside a NEXT-CSID SID's prefix is not used.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr};
@@ -65,6 +70,24 @@ fn unicast6(text: &str) -> Option<Ipv6Addr> {
         .filter(|a| crate::etherip::unicast(IpAddr::V6(*a)))
 }
 
+/// Segments lead away from the router: none is an address or a SID of its own
+/// (the packet would come back to be handled here).
+fn not_own(
+    at: &str,
+    segments: &[Ipv6Addr],
+    own: &BTreeSet<Ipv6Addr>,
+    so_far: &Srv6,
+) -> Result<(), String> {
+    for segment in segments {
+        if own.contains(segment) || so_far.sids.iter().any(|(sid, _)| sid == segment) {
+            return Err(format!(
+                "{at}: segment {segment} is an address or a SID of the router's own"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn at_most_one<'a>(at: &str, what: &str, list: &'a [String]) -> Result<Option<&'a str>, String> {
     match list {
         [] => Ok(None),
@@ -80,6 +103,7 @@ pub(crate) fn check(
     static_routes: &[StaticRoute],
     (l2, bridges): (Vec<L2Entry>, &[crate::bridge::Bridge]),
     link_mtu: u16,
+    learns_routes: bool,
 ) -> Result<Srv6, String> {
     if lock.len() > 1 {
         return Err("srv6: give it once".to_owned());
@@ -179,6 +203,9 @@ pub(crate) fn check(
                 return Err(format!("{at}: flavor {name} given twice"));
             }
         }
+        if !entry.flavors.is_empty() && !matches!(entry.behavior.as_str(), "End" | "End.X") {
+            return Err(format!("{at}: only End and End.X take flavors"));
+        }
         // NEXT-CSID (RFC 9800 4.1): the SID is the locator block and one CSID, the
         // bits after it the next CSIDs.
         flavors.next_csid = match (next_csid, entry.csid_structure.as_slice()) {
@@ -241,10 +268,6 @@ pub(crate) fn check(
                 }
             }
         }
-        if flavors != Srv6Flavors::default() && !matches!(entry.behavior.as_str(), "End" | "End.X")
-        {
-            return Err(format!("{at}: only End and End.X take flavors"));
-        }
         let local = match (entry.behavior.as_str(), vrf, interface, next_hop) {
             ("End", None, None, None) => Srv6Local::End { flavors },
             ("End.X", None, Some(interface), Some(next_hop)) => {
@@ -262,6 +285,9 @@ pub(crate) fn check(
                     .ok()
                     .filter(|a| !a.is_unspecified() && !a.is_multicast() && !a.is_loopback())
                     .ok_or_else(|| format!("{at}: next-hop must be a unicast IPv6 address"))?;
+                if own.contains(&next_hop) {
+                    return Err(format!("{at}: next-hop is an address of the router's"));
+                }
                 Srv6Local::EndX {
                     interface: interface.to_owned(),
                     next_hop,
@@ -274,8 +300,25 @@ pub(crate) fn check(
                 }
                 bridged(&at, interface)?;
                 let interface = interface.to_owned();
-                let unicast =
-                    |a: IpAddr| !a.is_unspecified() && !a.is_multicast() && !a.is_loopback();
+                // A neighbor's address: not one of no host (0.0.0.0/8, 240.0.0.0/4
+                // with the broadcast address), nor the router's own.
+                let unicast = |a: IpAddr| match a {
+                    IpAddr::V4(v4) => {
+                        !v4.is_multicast()
+                            && !v4.is_loopback()
+                            && v4.octets()[0] != 0
+                            && v4.octets()[0] < 240
+                            && interfaces
+                                .iter()
+                                .all(|i| i.ipv4.map(|(a, _)| a) != Some(v4))
+                    }
+                    IpAddr::V6(v6) => {
+                        !v6.is_unspecified()
+                            && !v6.is_multicast()
+                            && !v6.is_loopback()
+                            && !own.contains(&v6)
+                    }
+                };
                 match (dx, next_hop.parse::<IpAddr>()) {
                     ("End.DX4", Ok(IpAddr::V4(next_hop))) if unicast(next_hop.into()) => {
                         Srv6Local::EndDx4 {
@@ -290,9 +333,15 @@ pub(crate) fn check(
                         }
                     }
                     ("End.DX4", _) => {
-                        return Err(format!("{at}: next-hop must be a unicast IPv4 address"))
+                        return Err(format!(
+                            "{at}: next-hop must be a unicast IPv4 address, not the router's"
+                        ))
                     }
-                    _ => return Err(format!("{at}: next-hop must be a unicast IPv6 address")),
+                    _ => {
+                        return Err(format!(
+                            "{at}: next-hop must be a unicast IPv6 address, not the router's"
+                        ))
+                    }
                 }
             }
             (dt @ ("End.DT4" | "End.DT6" | "End.DT46"), Some(vrf), None, None) => {
@@ -334,15 +383,21 @@ pub(crate) fn check(
                 entry.vrf
             ));
         }
-        // The outer packets are routed in the default VRF: a policy there whose
-        // prefix holds a SID would take them again.
+        // Every packet into a NEXT-CSID SID's prefix is taken as compressed SIDs.
         if entry.vrf == DEFAULT_VRF {
-            if let Some((sid, _)) = out
-                .sids
-                .iter()
-                .find(|(sid, _)| ruster_proto::table::network(IpAddr::V6(*sid), len) == prefix)
-            {
-                return Err(format!("{at}: its prefix holds the SID {sid}"));
+            let covering = out.sids.iter().find(|(sid, local)| match local {
+                Srv6Local::End { flavors } | Srv6Local::EndX { flavors, .. } => {
+                    flavors.next_csid.is_some()
+                        && len > sid_len(flavors)
+                        && ruster_proto::table::network(prefix, sid_len(flavors))
+                            == IpAddr::V6(*sid)
+                }
+                _ => false,
+            });
+            if let Some((sid, _)) = covering {
+                return Err(format!(
+                    "{at}: its prefix is inside the NEXT-CSID SID {sid}'s"
+                ));
             }
         }
         if entry.segments.is_empty()
@@ -361,6 +416,25 @@ pub(crate) fn check(
                     .ok_or_else(|| format!("{at}: segment {s:?} is not a unicast IPv6 address"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        not_own(&at, &segments, &own, &out)?;
+        // The outer packets are routed in the default VRF, to the first segment: if
+        // the policy's own prefix is the longest route for it, they have no way out.
+        // A routing protocol may bring a longer route, so this is said only without
+        // one.
+        if entry.vrf == DEFAULT_VRF && !learns_routes {
+            let first = IpAddr::V6(segments[0]);
+            let holds =
+                |p: IpAddr, l: u8| p.is_ipv6() && ruster_proto::table::network(first, l) == p;
+            let longer = taken
+                .iter()
+                .any(|(vrf, p, l)| vrf == DEFAULT_VRF && *l > len && holds(*p, *l));
+            if holds(prefix, len) && !longer {
+                return Err(format!(
+                    "{at}: its prefix holds its first segment {first}, and no longer \
+                     route leads there"
+                ));
+            }
+        }
         out.policies.push((
             entry.vrf.clone(),
             prefix,
@@ -402,10 +476,11 @@ pub(crate) fn check(
                     } => *unicast == sid || *multicast == sid,
                     _ => false,
                 });
-            if own.contains(&sid) || used {
-                return Err(format!(
-                    "{at}: {what} is an address of an interface or another SID"
-                ));
+            if own.contains(&sid) {
+                return Err(format!("{at}: {what} is an address of an interface"));
+            }
+            if used {
+                return Err(format!("{at}: {what} {sid} is another SID too"));
             }
             let covered = out.sids.iter().any(|(other, local)| match local {
                 Srv6Local::End { flavors } | Srv6Local::EndX { flavors, .. }
@@ -442,6 +517,7 @@ pub(crate) fn check(
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                not_own(&at, &segments, &own, &out)?;
                 let overhead = ruster_config::srv6_l2_overhead(segments.len(), reduced);
                 let value = Value::Srv6L2 {
                     source,

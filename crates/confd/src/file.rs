@@ -249,6 +249,10 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         if entry.name.is_empty() || entry.name.len() > 255 {
             return Err(format!("{at}: the name must be 1 to 255 bytes"));
         }
+        // The FE names the interface it makes for an SRv6 policy like this.
+        if entry.name.starts_with("srv6 ") {
+            return Err(format!("{at}: a name does not start with \"srv6 \""));
+        }
         if !seen.names.insert(entry.name.clone()) {
             return Err(format!("{at}: given twice"));
         }
@@ -973,6 +977,7 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         &static_routes,
         (srv6_l2, &bridges),
         link_mtu,
+        bgp.is_some() || isis.is_some() || ospf6.is_some(),
     )?;
     crate::bgp::check_evpn(
         bgp.as_ref(),
