@@ -295,3 +295,27 @@ fn a_vxlan_interface_s_ends_are_not_its_bridge_s_nor_the_router_s() {
     let error = parse(&vlan).unwrap_err();
     assert!(error.contains("parent"), "{error}");
 }
+
+/// The VXLAN port at NAT's outside address takes every UDP packet to it before
+/// NAT: a port NAT gives out there is refused.
+#[test]
+fn the_port_is_not_one_nat_gives_out_at_the_same_address() {
+    let nat = |port: u16, ports: &str| {
+        format!(
+            "{}\n[[interface]]\nname = \"lan\"\nmac = \"02:00:00:00:01:03\"\nipv4 = \"10.0.0.1/24\"\n\n[nat]\ninside = \"lan\"\noutside = \"wan\"\n{ports}",
+            with(
+                &format!(
+                    r#"vxlan = {{ vni = 100, local = "192.0.2.1", remote = ["198.51.100.2"], port = {port} }}"#
+                ),
+                MEMBERS,
+            )
+        )
+    };
+    // NAT's ports are 1024 to 32767 when not given: the default 4789 is one.
+    for port in [4789, 8472] {
+        let error = parse(&nat(port, "")).unwrap_err();
+        assert!(error.contains("one of NAT's ports"), "{error}");
+    }
+    parse(&nat(40000, "")).unwrap();
+    parse(&nat(4789, "ports = \"8192-32767\"\n")).unwrap();
+}
