@@ -88,8 +88,9 @@
 //! Limits:
 //! - Static routes go through ribd, which takes any route; a route the FE then refuses
 //!   is not seen here.
-//! - The FE, ribd and neighd do not take part in the candidate step: confd works out
-//!   their tables itself, and they check them only when they are sent.
+//! - The FE, neighd and ribd are asked about the tables the candidate makes with
+//!   the values the sources have now ([`Confd::check_tables`]); values that change
+//!   between the check and the send are checked only when they are sent.
 //! - A process that is away when the file comes is not waited for. If it refuses the
 //!   configuration when it is back, that is logged and sent again every
 //!   [`crate::RESYNC_END_RETRY_MS`]; confd does not go back by itself.
@@ -646,6 +647,7 @@ impl Apply {
         now_ms: u64,
     ) {
         confd.check_parts(candidate);
+        confd.check_tables(candidate);
         self.checking = Some(Checking {
             conn,
             token: request.token.clone(),
@@ -666,15 +668,14 @@ impl Apply {
         let Some(checking) = &self.checking else {
             return false;
         };
-        let checks = confd.part_checks();
-        let answered = !checks.values().any(|c| *c == Checked::NoAnswer);
+        let checks = checks_of(confd);
+        let answered = !checks.iter().any(|(_, c)| *c == Checked::NoAnswer);
         if !answered && now_ms.saturating_sub(checking.started_ms) < ANSWER_WAIT_MS {
             return false;
         }
         let Some(checking) = self.checking.take() else {
             return false;
         };
-        let checks = checks.clone();
         match checking.then {
             Then::Diff(own) => {
                 let text = format!("{own}\n{}", part_sections(&checks));
@@ -683,10 +684,8 @@ impl Apply {
             Then::Apply(config, keep) => {
                 let refusals: Vec<String> = checks
                     .iter()
-                    .filter_map(|(module, checked)| match checked {
-                        Checked::Refused(reason) => {
-                            Some(format!("{} refuses it: {reason}", name(*module)))
-                        }
+                    .filter_map(|(name, checked)| match checked {
+                        Checked::Refused(reason) => Some(format!("{name} refuses it: {reason}")),
                         _ => None,
                     })
                     .collect();
@@ -701,9 +700,10 @@ impl Apply {
                         vec![line.into()],
                     );
                 } else if refusals.is_empty() {
-                    let late = checks.iter().filter(|(_, c)| **c == Checked::NoAnswer).map(
-                        |(module, _)| format!("{} did not answer the check in time", name(*module)),
-                    );
+                    let late = checks
+                        .iter()
+                        .filter(|(_, c)| *c == Checked::NoAnswer)
+                        .map(|(name, _)| format!("{name} did not answer the check in time"));
                     let late: Vec<String> = late.collect();
                     let to = (checking.conn, checking.token.as_slice());
                     self.start(confd, *config, keep, to, now_ms, prepare);
@@ -928,11 +928,30 @@ fn name(module: Module) -> String {
     format!("{} ({module})", module.process())
 }
 
+/// What each process said to the check so far, with its name: the FE, neighd and
+/// ribd about their tables, then the processes that take a part.
+fn checks_of(confd: &Confd) -> Vec<(String, Checked)> {
+    let tables = confd.table_checks().map(|(kind, checked)| {
+        let name = match kind {
+            PeerKind::Fe => "ruster-fe (tables)",
+            PeerKind::Neighd => "ruster-neighd (interfaces)",
+            PeerKind::Ribd => "ruster-ribd (routes)",
+            PeerKind::Part(_) => "a part",
+        };
+        (name.to_owned(), checked.clone())
+    });
+    let parts = confd
+        .part_checks()
+        .iter()
+        .map(|(module, checked)| (name(*module), checked.clone()));
+    tables.chain(parts).collect()
+}
+
 /// What each process said to a check, a section each, for `ruster diff`.
-fn part_sections(checks: &std::collections::BTreeMap<Module, Checked>) -> String {
+fn part_sections(checks: &[(String, Checked)]) -> String {
     let mut out = String::new();
-    for (module, checked) in checks {
-        out.push_str(&format!("{}:\n", name(*module)));
+    for (name, checked) in checks {
+        out.push_str(&format!("{name}:\n"));
         match checked {
             Checked::Changes(text) if text.is_empty() => out.push_str("no change\n"),
             Checked::Changes(text) => {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # confd's versions and the confirmed commit on real Linux. confd runs with
 # --state-dir: an applied configuration (a static route to 203.0.113.0/24) outlives a
-# confd restart, `ruster diff` shows a change without making it, and a configuration
+# confd restart, `ruster diff` shows a change without making it, a file the FE refuses when
+# asked is not sent, and a configuration
 # applied with --confirm-within goes back to the version before when no
 # `ruster confirm` comes, even with confd started again during the wait.
 #
@@ -144,6 +145,22 @@ for _ in $(seq 1 10); do
 done
 [[ $(listing | wc -l) == 1 ]] || fail "ruster diff made a version: $(listing)"
 echo "ok: ruster diff shows the change and makes none"
+
+# The FE is asked before anything is sent: an MTU its port does not carry is
+# refused with the FE's reason, and makes no version.
+sed '0,/^ipv4 = /s//mtu = 3000\n&/' "$work/router.toml" >"$work/too-big.toml"
+out=$(ruster diff "$work/too-big.toml" 2>&1) || fail "ruster diff of an MTU the port does not carry: $out"
+grep -A1 '^ruster-fe (tables):' <<<"$out" | grep -q '^refuses it: interface ra: mtu 3000 ' \
+  || fail "ruster diff does not show that the FE refuses the MTU: $out"
+grep -A1 '^ruster-ribd (routes):' <<<"$out" | grep -q '^no change' \
+  || fail "ruster diff does not show ribd's answer: $out"
+out=$(ruster apply "$work/too-big.toml" 2>&1) && fail "an MTU the port does not carry was applied: $out"
+grep -q 'ruster-fe (tables) refuses it: interface ra: mtu 3000 ' <<<"$out" \
+  || fail "ruster apply of an MTU the port does not carry said: $out"
+grep -q 'nothing was sent' <<<"$out" || fail "the refused MTU was sent: $out"
+[[ $(listing | wc -l) == 1 ]] || fail "the refused MTU made a version: $(listing)"
+ping_ok 198.51.100.10 || fail "IPv4 does not cross the router after the refused MTU"
+echo "ok: what the FE refuses when asked is not sent"
 
 # An applied version outlives confd.
 out=$(ruster apply "$work/with-route.toml" 2>&1) || fail "ruster apply: $out"

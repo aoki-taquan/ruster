@@ -249,6 +249,9 @@ struct Peer {
     patch_refused: Option<Option<u64>>,
     /// Since when the peer owes an answer, if it does.
     owes_since: Option<u64>,
+    /// The checks ([`Confd::check_tables`]) not answered yet: their answers are
+    /// not answers to a change, also when no one waits for them any more.
+    checks: Vec<u32>,
 }
 
 /// The control process (`<run>/kea/punt.sock`) that DHCP frames are handed to.
@@ -358,6 +361,9 @@ pub struct Confd {
     generation: u64,
     /// The last refused patch: its process, reason and generation.
     last_refusal: Option<(PeerKind, String, u64)>,
+    /// What the FE, ribd and neighd said to the last [`Confd::check_tables`], each
+    /// with the token of the request while it is not answered.
+    table_checks: Vec<(PeerKind, Option<u32>, part::Checked)>,
 }
 
 impl std::fmt::Debug for Confd {
@@ -385,6 +391,7 @@ impl Confd {
             counters: ConfdCounters::default(),
             generation: 0,
             last_refusal: None,
+            table_checks: Vec::new(),
         }
     }
 
@@ -418,6 +425,58 @@ impl Confd {
     pub fn check_parts(&mut self, candidate: &Config) {
         let with = delegated::with_delegated(candidate, &self.sources);
         self.parts.check(&with);
+    }
+
+    /// Asks the FE, neighd and ribd whether they would take the tables `candidate`
+    /// makes with the values the sources have now, without sending them
+    /// (`POST c/check`). The answers come in [`Confd::table_checks`].
+    pub fn check_tables(&mut self, candidate: &Config) {
+        let with = delegated::with_delegated(candidate, &self.sources);
+        let saved = std::mem::replace(&mut self.current, with);
+        let desired = [self.fe_tables(), self.interface_tables(), self.routes()];
+        self.current = saved;
+        self.table_checks.clear();
+        for ((kind, peer), desired) in [
+            (PeerKind::Fe, &mut self.fe),
+            (PeerKind::Neighd, &mut self.neighd),
+            (PeerKind::Ribd, &mut self.ribd),
+        ]
+        .into_iter()
+        .zip(&desired)
+        {
+            let Some(peer) = peer.as_mut().filter(|peer| !peer.client.is_closed()) else {
+                self.table_checks
+                    .push((kind, None, part::Checked::NotConnected));
+                continue;
+            };
+            // One that has not answered what it was sent is not asked: what it
+            // holds is not known, and the apply waits for its answer as it is.
+            if !peer.in_flight.is_empty() || peer.resync_end.is_some() {
+                let said = "it has not answered what it was sent before\n";
+                self.table_checks
+                    .push((kind, None, part::Checked::Changes(said.into())));
+                continue;
+            }
+            let changes = changes_to(peer.expected(), desired);
+            let asked = if changes.is_empty() {
+                None
+            } else {
+                peer.client.check(&changes).ok()
+            };
+            peer.checks.extend(asked);
+            let said = match asked {
+                Some(_) => part::Checked::NoAnswer,
+                None => part::Checked::Changes(String::new()),
+            };
+            self.table_checks.push((kind, asked, said));
+        }
+    }
+
+    /// The answers to the last [`Confd::check_tables`] so far.
+    pub fn table_checks(&self) -> impl Iterator<Item = (PeerKind, &part::Checked)> {
+        self.table_checks
+            .iter()
+            .map(|(kind, _, said)| (*kind, said))
     }
 
     /// The answers to the last [`Confd::check_parts`] so far, by module: the modules
@@ -621,6 +680,7 @@ impl Confd {
             resync_end_refused: None,
             patch_refused: None,
             owes_since: None,
+            checks: Vec::new(),
         };
         if peer.held {
             if !desired.is_empty() {
@@ -1096,13 +1156,8 @@ pub fn link_local(mac: [u8; 6]) -> Ipv6Addr {
     ])
 }
 
-fn send_diff(
-    peer: &mut Peer,
-    desired: &BTreeMap<Key, Value>,
-    generation: u64,
-    counters: &mut ConfdCounters,
-) {
-    let expected = peer.expected();
+/// The changes that make `desired` of what a peer holds, `expected`.
+fn changes_to(expected: &BTreeMap<Key, Value>, desired: &BTreeMap<Key, Value>) -> Vec<Change> {
     let mut changes = Vec::new();
     for (key, value) in desired {
         if expected.get(key) != Some(value) {
@@ -1114,6 +1169,16 @@ fn send_diff(
             changes.push(Change::delete(key.clone()));
         }
     }
+    changes
+}
+
+fn send_diff(
+    peer: &mut Peer,
+    desired: &BTreeMap<Key, Value>,
+    generation: u64,
+    counters: &mut ConfdCounters,
+) {
+    let changes = changes_to(peer.expected(), desired);
     if changes.is_empty() {
         // Nothing to send, so no accepted send to wait for: the resync-end that
         // waits for one goes now (after a refusal, when nothing is wanted).
@@ -1247,6 +1312,28 @@ impl Task for Confd {
                     payload,
                 } = event
                 {
+                    // The answer to a check is not one to a change.
+                    if let Some(at) = peer.checks.iter().position(|t| *t == token) {
+                        peer.checks.swap_remove(at);
+                        let Some((_, asked, said)) = self
+                            .table_checks
+                            .iter_mut()
+                            .find(|(of, asked, _)| *of == kind && *asked == Some(token))
+                        else {
+                            continue;
+                        };
+                        *asked = None;
+                        let text = String::from_utf8_lossy(&payload).into_owned();
+                        *said = match code {
+                            ruster_proto::coap::Code::NOT_FOUND => {
+                                part::Checked::Changes("it does not check candidates\n".into())
+                            }
+                            code if code.class() != 2 => part::Checked::Refused(text),
+                            _ if text.is_empty() => part::Checked::Changes("takes it\n".into()),
+                            _ => part::Checked::Changes(text),
+                        };
+                        continue;
+                    }
                     let accepted = code.class() == 2;
                     if !accepted {
                         self.counters.patches_refused += 1;
