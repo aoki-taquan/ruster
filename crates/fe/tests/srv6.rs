@@ -52,10 +52,16 @@ fn route(vrf: &str, prefix: IpAddr, len: u8, action: RouteAction) -> Change {
 }
 
 fn bench() -> Fe<SimIo> {
+    bench_in("red", &[])
+}
+
+/// The bench with the LAN, the SID's VRF and the SR policy in `vrf`, and `more`
+/// in the configuration.
+fn bench_in(vrf: &str, more: &[Change]) -> Fe<SimIo> {
     let mut fe = Fe::new(SimIo::new(), vec!["wan".into(), "lan".into()]);
-    let config = [
+    let mut config = vec![
         iface("wan", WAN_MAC, "default"),
-        iface("lan", LAN_MAC, "red"),
+        iface("lan", LAN_MAC, vrf),
         Change::set(
             Key::Address {
                 interface: "wan".into(),
@@ -71,6 +77,7 @@ fn bench() -> Fe<SimIo> {
             Value::Address { prefix_len: 24 },
         ),
     ];
+    config.extend_from_slice(more);
     let routes = [
         route(
             "default",
@@ -85,10 +92,10 @@ fn bench() -> Fe<SimIo> {
             "default",
             v6("fc00:1::4").into(),
             128,
-            RouteAction::Srv6Local(Srv6Local::EndDt4 { vrf: "red".into() }),
+            RouteAction::Srv6Local(Srv6Local::EndDt4 { vrf: vrf.into() }),
         ),
         route(
-            "red",
+            vrf,
             Ipv4Addr::new(192, 168, 0, 0).into(),
             24,
             RouteAction::Forward(vec![NextHop {
@@ -97,7 +104,7 @@ fn bench() -> Fe<SimIo> {
             }]),
         ),
         route(
-            "red",
+            vrf,
             Ipv4Addr::new(10, 2, 0, 0).into(),
             16,
             RouteAction::Srv6Encap(Srv6Encap {
@@ -793,4 +800,80 @@ fn each_sid_counts_its_packets_and_bytes_in_the_state_tables() {
             bytes: 2 * (40 + 40 + 28),
         })
     );
+}
+
+/// The inner packet of a wrapped packet to the End.DT4 SID, as the far end sends it.
+fn wrapped_to_sid(inner: &[u8]) -> Vec<u8> {
+    let mut frame = WAN_MAC.to_vec();
+    frame.extend_from_slice(&GATEWAY_MAC);
+    frame.extend_from_slice(&[0x86, 0xdd, 0x60, 0, 0, 0]);
+    frame.extend_from_slice(&u16::try_from(inner.len()).unwrap().to_be_bytes());
+    frame.extend_from_slice(&[4, 64]);
+    frame.extend_from_slice(&v6("2001:db8:ff::9").octets());
+    frame.extend_from_slice(&v6("fc00:1::4").octets());
+    frame.extend_from_slice(inner);
+    frame
+}
+
+/// A UDP packet (no Ethernet header) between `ports`.
+fn udp(source: [u8; 4], destination: [u8; 4], ports: (u16, u16)) -> Vec<u8> {
+    let mut ip = ipv4(source, destination);
+    ip[20..22].copy_from_slice(&ports.0.to_be_bytes());
+    ip[22..24].copy_from_slice(&ports.1.to_be_bytes());
+    ip
+}
+
+fn accept_udp(id: u32, ingress: &str, egress: Option<&str>) -> Change {
+    use ruster_proto::table::{FirewallAction, FirewallRule, Protocol};
+    Change::set(
+        Key::FirewallRule {
+            vrf: "default".into(),
+            id,
+        },
+        Value::FirewallRule(FirewallRule {
+            ingress: Some(ingress.into()),
+            egress: egress.map(Into::into),
+            source: (Ipv4Addr::UNSPECIFIED.into(), 0),
+            destination: (Ipv4Addr::UNSPECIFIED.into(), 0),
+            protocol: Protocol::Udp,
+            source_ports: (0, 65_535),
+            destination_ports: (0, 65_535),
+            action: FirewallAction::Accept,
+        }),
+    )
+}
+
+/// With a firewall in the default VRF, what comes back out of an End.DT4 SID is
+/// not taken as the answer to what left through an SR policy: the firewall sees it
+/// come in on the link below, and the flow went out of the policy's interface. A
+/// rule for that link lets it in.
+#[test]
+fn the_firewall_does_not_pair_an_sr_policy_with_what_its_sid_unwraps() {
+    let from_host = || {
+        let mut frame = LAN_MAC.to_vec();
+        frame.extend_from_slice(&HOST_MAC);
+        frame.extend_from_slice(&[0x08, 0x00]);
+        frame.extend_from_slice(&udp(HOST, REMOTE, (4_000, 53)));
+        frame
+    };
+    let answer = || wrapped_to_sid(&udp(REMOTE, HOST, (53, 4_000)));
+
+    let mut fe = bench_in("default", &[accept_udp(1, "lan", None)]);
+    let out = send(&mut fe, LAN, from_host());
+    assert_eq!(out.len(), 1, "the host's packet leaves wrapped");
+    assert_eq!(out[0].0, WAN);
+    assert!(
+        send(&mut fe, WAN, answer()).is_empty(),
+        "its answer is dropped"
+    );
+
+    let rules = [
+        accept_udp(1, "lan", None),
+        accept_udp(2, "wan", Some("lan")),
+    ];
+    let mut fe = bench_in("default", &rules);
+    assert_eq!(send(&mut fe, LAN, from_host()).len(), 1);
+    let out = send(&mut fe, WAN, answer());
+    assert_eq!(out.len(), 1, "a rule for the link below lets it in");
+    assert_eq!(out[0].0, LAN);
 }
