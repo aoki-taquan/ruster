@@ -121,6 +121,7 @@
 //! psid-offset = 6              # optional, 6 when left out
 //! br = "2001:db8:ffff::1"
 //! mtu = 1460                   # optional, 1460 when left out
+//! tcp-mss = "auto"            # optional, as for an interface; "auto" when left out
 //! filtering = "endpoint-independent"  # optional, as for [nat]
 //!
 //! [[map-e.forward]]            # optional, as [[nat.forward]]; `port` must be one
