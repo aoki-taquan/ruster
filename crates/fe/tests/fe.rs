@@ -5951,3 +5951,94 @@ fn a_second_worker_hands_over_what_gets_its_mss_lowered() {
     bench.fe.step(5);
     assert!(bench.fe.worker_io_mut(1).unwrap().pop_tx().is_some());
 }
+
+/// The counts the FE shows (`ruster show`), by group and name.
+fn shown_counts(bench: &mut Bench) -> std::collections::BTreeMap<(String, String), u64> {
+    let mut reader = bench.connect(writers::READ_ONLY);
+    let token = reader.get_all();
+    let events = bench.settle(&mut [&mut reader]).remove(0);
+    let payload = events
+        .into_iter()
+        .find_map(|event| match event {
+            Event::Response {
+                token: t, payload, ..
+            } if t == token => Some(payload),
+            _ => None,
+        })
+        .expect("answer");
+    ruster_proto::session::decode_changes(&payload)
+        .unwrap()
+        .into_iter()
+        .filter_map(|change| match (change.key, change.value) {
+            (Key::Counter { group, name }, Some(Value::Counter(value))) => {
+                Some(((group, name), value))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Packets the FE drops are counted by reason, and the counts are shown about a
+/// second later.
+#[test]
+fn dropped_packets_are_counted_by_reason_and_shown() {
+    let mut bench = Bench::new();
+    let (_config, _routes) = configure(&mut bench);
+    assert!(shown_counts(&mut bench).is_empty(), "nothing dropped yet");
+    // The next hop of 203.0.113.99 is not known, three times; one frame is too
+    // short to be Ethernet.
+    for _ in 0..3 {
+        let tx = through(&mut bench, 0, udp_from_host([203, 0, 113, 99]));
+        assert!(tx.is_none_or(|tx| tx.egress == IfId(0)), "not forwarded");
+    }
+    bench.fe.io_mut().inject(IfId(0), vec![0; 10]);
+    bench.now += 2_000;
+    bench.fe.step(bench.now);
+    let counts = shown_counts(&mut bench);
+    let of = |name: &str| counts.get(&("drop".to_owned(), name.to_owned())).copied();
+    assert_eq!(of("NEIGHBOR_UNRESOLVED"), Some(3), "{counts:?}");
+    assert_eq!(of("ETHERNET_HEADER_TRUNCATED"), Some(1), "{counts:?}");
+    // Only what was dropped is listed.
+    assert_eq!(counts.len(), 2, "{counts:?}");
+    // The counts go on from where they were.
+    through(&mut bench, 0, udp_from_host([203, 0, 113, 99]));
+    bench.now += 2_000;
+    bench.fe.step(bench.now);
+    let counts = shown_counts(&mut bench);
+    assert_eq!(
+        counts[&("drop".to_owned(), "NEIGHBOR_UNRESOLVED".to_owned())],
+        4
+    );
+    // Every packet the forwarding dropped has a reason.
+    assert_eq!(counts.values().sum::<u64>(), bench.fe.counters().dropped);
+}
+
+/// With more workers the counts are the sum: what the second worker hands over
+/// and the first drops is counted once.
+#[test]
+fn the_counts_of_every_worker_are_shown_as_one() {
+    let mut bench = Bench {
+        fe: Fe::with_workers(
+            SimIo::new(),
+            vec![SimIo::new()],
+            vec!["lan".into(), "wan".into()],
+        ),
+        now: 0,
+    };
+    let (_config, _routes) = configure(&mut bench);
+    let frame = udp_from_host([203, 0, 113, 99]);
+    bench.fe.io_mut().inject(IfId(0), frame.clone());
+    bench.fe.worker_io_mut(1).unwrap().inject(IfId(0), frame);
+    for _ in 0..4 {
+        bench.now += 1;
+        bench.fe.step(bench.now);
+    }
+    bench.now += 2_000;
+    bench.fe.step(bench.now);
+    let counts = shown_counts(&mut bench);
+    assert_eq!(
+        counts.get(&("drop".to_owned(), "NEIGHBOR_UNRESOLVED".to_owned())),
+        Some(&2),
+        "{counts:?}"
+    );
+}

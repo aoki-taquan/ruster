@@ -913,6 +913,12 @@ impl DropReason {
         Srv6MtuExceeded,
     ];
 
+    /// Its stable discriminant: from 1 to the length of [`Self::ALL`].
+    #[must_use]
+    pub const fn number(self) -> u16 {
+        self as u16
+    }
+
     /// The reason with stable discriminant `code`, if any.
     #[must_use]
     pub const fn from_code(code: u16) -> Option<Self> {

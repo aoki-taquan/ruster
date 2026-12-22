@@ -288,13 +288,41 @@ struct Handed {
 /// taken yet; more are dropped and counted.
 const HANDED_QUEUED: usize = 16;
 
-/// Collects the next hops a batch's packets went to.
-#[derive(Default)]
-struct UsedMarks(Vec<(u16, IpAddr)>);
+/// The packets a worker dropped, by the number of the reason
+/// ([`ruster_core::DropReason::number`]). Only that worker adds; any thread reads.
+struct DropCounts(Box<[AtomicU64]>);
 
-impl TraceSink for UsedMarks {
+impl Default for DropCounts {
+    fn default() -> Self {
+        Self(
+            (0..=ruster_core::DropReason::ALL.len())
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+        )
+    }
+}
+
+impl DropCounts {
+    fn add(&self, reason: ruster_core::DropReason) {
+        if let Some(count) = self.0.get(usize::from(reason.number())) {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn of(&self, reason: ruster_core::DropReason) -> u64 {
+        self.0
+            .get(usize::from(reason.number()))
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+}
+
+/// Collects the next hops a batch's packets went to, and counts its drops.
+struct UsedMarks<'a>(Vec<(u16, IpAddr)>, &'a DropCounts);
+
+impl TraceSink for UsedMarks<'_> {
     fn record(&mut self, event: TraceEvent) {
         let next_hop = match event {
+            TraceEvent::Dropped { reason, .. } => return self.1.add(reason),
             TraceEvent::Routed {
                 egress,
                 neighbor_target,
@@ -317,6 +345,7 @@ struct OtherCounters {
     dropped: AtomicU64,
     handed: AtomicU64,
     handed_dropped: AtomicU64,
+    drops: DropCounts,
 }
 
 /// A worker other than worker 0 ([`Fe::with_workers`]): it forwards by itself
@@ -404,7 +433,7 @@ impl<B: PacketIo> OtherWorker<B> {
             bridges: !tables.bridges.is_empty(),
         };
         let mut handed = Vec::new();
-        let mut used = UsedMarks::default();
+        let mut used = UsedMarks(Vec::new(), &self.counters.drops);
         let report = ruster_core::forward_batch_stateless(
             ports,
             &snapshot,
@@ -532,7 +561,12 @@ enum FromWorker {
     Srv6Counters(Vec<SidCount>),
     /// How the addresses the bridges learned changed since the last such message.
     BridgeLearned(Vec<Change>),
+    /// Every count that is shown: group, name and number.
+    Counts(Vec<Count>),
 }
+
+/// A count as it is shown: its group, its name and the number.
+type Count = (&'static str, &'static str, u64);
 
 /// The steps of the control task after which a [`FromWorker::Sync`] is answered
 /// even if table changes keep arriving, so that a writer that never pauses (routes
@@ -602,6 +636,21 @@ impl ControlTask {
                 self.server.set_state(sid::SRV6_SID_COUNTERS, entries);
             }
             FromWorker::BridgeLearned(changes) => self.server.change_state(&changes),
+            FromWorker::Counts(counts) => {
+                let entries = counts
+                    .into_iter()
+                    .map(|(group, name, value)| {
+                        (
+                            Key::Counter {
+                                group: group.to_owned(),
+                                name: name.to_owned(),
+                            },
+                            Value::Counter(value),
+                        )
+                    })
+                    .collect();
+                self.server.set_state(sid::COUNTER, entries);
+            }
         }
     }
 
@@ -753,6 +802,8 @@ struct Worker<B> {
     /// The counters of the SRv6 SIDs (RFC 8986 section 6), in the order of the
     /// SIDs of the tables in use, and when they were last sent to the control task.
     srv6: Srv6Counters,
+    /// The counts `ruster show` prints.
+    counts: Counts,
     /// The addresses the bridges had learned when last told to the control task, and
     /// when.
     learned: BTreeMap<(String, [u8; 6]), (String, Option<IpAddr>)>,
@@ -773,6 +824,70 @@ struct Srv6Counters {
     counts: Vec<(u64, u64)>,
     changed: bool,
     sent_ms: u64,
+}
+
+/// The counts shown to the operator, and when they were last sent to the control
+/// task.
+#[derive(Default)]
+struct Counts {
+    /// Worker 0's own drops, and the other workers' counters.
+    own: Arc<DropCounts>,
+    others: Vec<Arc<OtherCounters>>,
+    sent: Vec<Count>,
+    sent_ms: u64,
+}
+
+/// How often the counts go to the control task, at most.
+const COUNTS_EVERY_MS: u64 = 1_000;
+
+impl Counts {
+    /// The counts to send, when they changed and the last were sent long enough
+    /// ago: the packets dropped by reason, summed over the workers, and what the
+    /// FE itself dropped outside the forwarding (`fe`). Only those above zero.
+    fn due(&mut self, now_ms: u64, fe: &FeCounters) -> Option<Vec<Count>> {
+        if now_ms.saturating_sub(self.sent_ms) < COUNTS_EVERY_MS {
+            return None;
+        }
+        self.sent_ms = now_ms;
+        let mut counts = Vec::new();
+        for reason in ruster_core::DropReason::ALL {
+            let dropped = self.own.of(reason)
+                + self
+                    .others
+                    .iter()
+                    .map(|other| other.drops.of(reason))
+                    .sum::<u64>();
+            if dropped > 0 {
+                counts.push(("drop", reason.code(), dropped));
+            }
+        }
+        let handed_dropped = fe.handed_dropped
+            + self
+                .others
+                .iter()
+                .map(|other| other.handed_dropped.load(Ordering::Relaxed))
+                .sum::<u64>();
+        let own = [
+            ("handed-to-owner", handed_dropped),
+            ("arp-to-control", fe.arp_to_control_dropped),
+            ("resolve-request", fe.resolve_requests_dropped),
+            ("inject", fe.inject_dropped),
+            ("to-kernel", fe.to_kernel_dropped),
+            ("from-kernel", fe.from_kernel_dropped),
+            ("to-tap", fe.to_tap_dropped),
+            ("from-tap", fe.from_tap_dropped),
+        ];
+        counts.extend(
+            own.into_iter()
+                .filter(|&(_, dropped)| dropped > 0)
+                .map(|(name, dropped)| ("fe-drop", name, dropped)),
+        );
+        if counts == self.sent {
+            return None;
+        }
+        self.sent.clone_from(&counts);
+        Some(counts)
+    }
 }
 
 /// How often the SID counters go to the control task, at most.
@@ -920,6 +1035,13 @@ where
             awaiting_worker: false,
             worker_gone: false,
         };
+        let counts = Counts {
+            others: other_workers
+                .iter()
+                .map(|w| Arc::clone(&w.counters))
+                .collect(),
+            ..Counts::default()
+        };
         let worker = Worker {
             io,
             ports,
@@ -950,7 +1072,10 @@ where
             reassembly: reassembly::Reassembly::default(),
             reassembled: Vec::new(),
             used: std::collections::HashSet::new(),
-            trace: FeTrace::default(),
+            trace: FeTrace {
+                drops: Some(Arc::clone(&counts.own)),
+                ..FeTrace::default()
+            },
             busy_steps: 0,
             unread_steps: 0,
             fragment_tracking: fragments::tracker(),
@@ -961,6 +1086,7 @@ where
             from_others,
             hand_all,
             srv6: Srv6Counters::default(),
+            counts,
             learned: BTreeMap::new(),
             learned_ms: 0,
         };
@@ -1302,6 +1428,9 @@ where
         // Also when the ports are quiet: the last counts are not held back.
         if let Some(counters) = self.srv6.due(now_ms) {
             let _ = self.to_control.send(FromWorker::Srv6Counters(counters));
+        }
+        if let Some(counts) = self.counts.due(now_ms, &self.counters) {
+            let _ = self.to_control.send(FromWorker::Counts(counts));
         }
         self.tell_learned(now_ms);
         // Frames held for the control task's answer go out whatever the ports do.
@@ -2807,6 +2936,9 @@ struct FeTrace {
     overlay_dropped: u64,
     /// The packets and bytes of each SRv6 SID, by its index in the tables.
     srv6: Vec<(u64, u64)>,
+    /// Where the drops are counted by reason, over every batch. Without it (a
+    /// copy of a flooded frame, which is counted as such) they are not.
+    drops: Option<Arc<DropCounts>>,
 }
 
 impl TraceSink for FeTrace {
@@ -2846,7 +2978,12 @@ impl TraceSink for FeTrace {
             TraceEvent::Ipv6NeighborMissing { egress, target } => {
                 self.miss(egress, IpAddr::V6(target.into()));
             }
-            TraceEvent::Dropped { reason, .. } => self.overlay_drop(reason),
+            TraceEvent::Dropped { reason, .. } => {
+                if let Some(drops) = &self.drops {
+                    drops.add(reason);
+                }
+                self.overlay_drop(reason);
+            }
             TraceEvent::Srv6Sid { index, bytes } => {
                 let at = usize::from(index);
                 if self.srv6.len() <= at {
