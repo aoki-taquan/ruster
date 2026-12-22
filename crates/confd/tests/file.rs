@@ -999,6 +999,34 @@ fn map_e_follows_rfc_7597_appendix_a() {
     assert!(config.static_routes.iter().any(|r| r.len == 56
         && r.prefix == "2001:db8:12:3400::".parse::<std::net::IpAddr>().unwrap()
         && r.target == ruster_confd::RouteTarget::Discard));
+    // Forwarded ports are among the CE's: PSID 0x34 of 8 bits after 6.
+    let forward = |port: u16, to: &str| {
+        format!(
+            "{text}[[map-e.forward]]\nprotocol = \"tcp\"\nport = {port}\nto = \"{to}\"\nto-port = 443\n"
+        )
+    };
+    assert!(config.nat_forwards.is_empty());
+    for port in [1232, 1235, 2256, 0xfcd3] {
+        assert_eq!(
+            parse(&forward(port, "192.168.1.10")).unwrap().nat_forwards,
+            [ruster_proto::table::NatMapping {
+                protocol: ruster_proto::table::Protocol::Tcp,
+                internal: Ipv4Addr::new(192, 168, 1, 10),
+                internal_port: 443,
+                external_port: port,
+            }]
+        );
+    }
+    for port in [443, 208, 1231, 1236] {
+        let error = error(&forward(port, "192.168.1.10"));
+        assert!(
+            error.contains("not one of the CE's ports (1232-1235, 2256-2259, 3280-3283, ...)"),
+            "{port}: {error}"
+        );
+    }
+    // The CE's own address is the router's.
+    assert!(error(&forward(1232, "192.0.2.18")).contains("of the router"));
+    assert!(error(&forward(1232, "host")).contains("map-e forward 1: to must be"));
     let rule =
         format!("{text}[[firewall]]\naction = \"accept\"\nprotocol = \"tcp\"\negress = \"map\"\n");
     assert!(

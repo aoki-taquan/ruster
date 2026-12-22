@@ -98,6 +98,13 @@ rule-ipv4 = "192.0.2.0/24"
 ea-length = 16
 br = "2001:db8:ffff::1"
 
+# One of PSID 0x34's ports, forwarded to the LAN host.
+[[map-e.forward]]
+protocol = "tcp"
+port = 2256
+to = "192.168.0.10"
+to-port = 2223
+
 [[route]]
 prefix = "2001:db8:ffff::/64"
 interface = "r-wan"
@@ -167,5 +174,25 @@ read -r address port <<<"$seen"
 [[ "$address" == 192.0.2.18 ]] || fail "the IPv4 host saw the router as $address"
 (( ((port >> 2) & 0xff) == 0x34 && (port >> 10) != 0 )) || fail "the router's port $port is not PSID 0x34's"
 echo "ok: the router's own TCP arrives from 192.0.2.18 port $port, one of PSID 0x34's"
+
+# Port forwarding: the IPv4 host reaches the LAN host at one of the CE's ports.
+nsx "$lan" python3 -c '
+import socket
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("192.168.0.10", 2223)); s.listen(4); s.settimeout(15)
+c, peer = s.accept(); c.sendall(b"%s\n" % peer[0].encode()); c.close()
+' >/dev/null 2>"$work/forward-server.log" &
+pids+=("$!")
+for _ in $(seq 1 50); do
+  nsx "$lan" ss -Hlnt "sport = :2223" | grep -q . && break
+  sleep 0.1
+done
+seen=$(nsx "$net" python3 -c '
+import socket
+s = socket.create_connection(("192.0.2.18", 2256), timeout=5)
+print(s.recv(100).decode().strip())
+') || fail "TCP to the forwarded port through MAP-E"
+[[ "$seen" == 198.51.100.10 ]] || fail "the LAN host saw $seen through the forwarded port"
+echo "ok: the IPv4 host reaches the LAN host at the CE's forwarded port"
 
 echo "PASS ($backend)"
