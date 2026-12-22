@@ -284,6 +284,60 @@ fn a_waiting_version_resolved_again_at_start_up_still_waits() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Step 2 of the start-up moves the wait to the next number, then writes that
+/// version. confd stopped in between: the latest version still waits.
+#[test]
+fn a_wait_moved_ahead_of_a_version_that_was_not_written_stays_with_the_latest() {
+    let dir = state_dir("waiting-ahead");
+    let mut versions = Versions::open(&dir).unwrap();
+    let lock = file::candidate(TOML).unwrap().lock;
+    versions.commit("apply", &lock, Some(TOML)).unwrap();
+    versions.commit("apply", &lock, Some(TOML)).unwrap();
+    let moved = Waiting {
+        version: 3,
+        back_to: 1,
+        deadline: 4_000_000_000,
+        minutes: 5,
+    };
+    versions.set_waiting(Some(moved)).unwrap();
+    let still = Waiting {
+        version: 2,
+        ..moved
+    };
+    assert_eq!(Versions::open(&dir).unwrap().waiting(), Some(still));
+    // It was written back: the next start reads the same.
+    assert_eq!(Versions::open(&dir).unwrap().waiting(), Some(still));
+
+    // An apply stopped before its version was written goes back to the latest of
+    // its time: nothing waits, and the next version does not either.
+    let unwritten = Waiting {
+        version: 3,
+        back_to: 2,
+        ..moved
+    };
+    versions.set_waiting(Some(unwritten)).unwrap();
+    let mut again = Versions::open(&dir).unwrap();
+    assert_eq!(again.waiting(), None);
+    assert_eq!(again.commit("apply", &lock, Some(TOML)).unwrap(), 3);
+    assert_eq!(Versions::open(&dir).unwrap().waiting(), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_directory_is_closed_to_others_and_temporary_files_go() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = state_dir("tidy");
+    let inner = dir.join("versions");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(inner.join(".000007.toml.tmp"), "x").unwrap();
+    Versions::open(&dir).unwrap();
+    let mode = std::fs::metadata(&inner).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    assert!(!inner.join(".000007.toml.tmp").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn times_are_shown_in_utc() {
     assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
