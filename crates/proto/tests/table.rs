@@ -1489,6 +1489,22 @@ fn bridge_entries_round_trip_and_are_checked() {
                 vtep: None,
             },
         ),
+        // A static address is behind a member, not the bridge itself.
+        Change::set(
+            Key::BridgeMac {
+                bridge: "br0".into(),
+                mac: [2, 0, 0, 0, 0, 1],
+            },
+            Value::BridgeMac {
+                interface: "br0".into(),
+                vtep: None,
+            },
+        ),
+        // The key is checked when the row is deleted too.
+        Change::delete(Key::BridgeMac {
+            bridge: "br0".into(),
+            mac: [1, 0, 0, 0, 0, 1],
+        }),
     ];
     for change in &bad {
         assert!(change.validate().is_err(), "{change:?}");

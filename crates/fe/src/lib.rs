@@ -232,8 +232,10 @@ pub struct FeCounters {
     pub bridge_proxied: u64,
     pub bridge_dropped: u64,
     /// Frames bridged to an overlay (EtherIP) that were dropped because they do not
-    /// fit the underlying interface's MTU once wrapped, and those dropped for any
-    /// other reason (no route toward the remote end, say).
+    /// fit the underlying interface's MTU once wrapped, and those dropped because
+    /// there is no route toward the remote end, no room for the outer headers, or an
+    /// underlying interface that cannot carry them. One dropped while the next hop
+    /// toward the remote end is being asked for is not counted here.
     pub overlay_too_big: u64,
     pub overlay_dropped: u64,
 }
@@ -1942,9 +1944,14 @@ where
 
     /// Counts what sending to the members dropped, and asks for the next hops
     /// toward an overlay's remote end that were missing.
-    fn after_members(&mut self, trace: FeTrace) {
+    fn after_members(&mut self, mut trace: FeTrace) {
         self.counters.overlay_too_big += trace.overlay_too_big;
         self.counters.overlay_dropped += trace.overlay_dropped;
+        // The next hops toward the remote ends are in use: the neighbor process
+        // keeps them fresh.
+        if self.used.len() < USED_MAX {
+            self.used.extend(trace.used.drain(..));
+        }
         for (egress, target) in trace.misses {
             self.resolve_request(egress, target, self.now_ms);
         }

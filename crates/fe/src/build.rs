@@ -1177,6 +1177,18 @@ pub(crate) fn build(
                     ));
                 }
             }
+            // A received EtherIP packet finds its interface by the two ends.
+            if let ruster_core::OverlayKind::EtherIp { remote } = &kind {
+                let same = |o: &ruster_core::Overlay| {
+                    o.local == local
+                        && matches!(o.kind, ruster_core::OverlayKind::EtherIp { remote: r } if r == *remote)
+                };
+                if overlays.iter().any(same) {
+                    return Err(format!(
+                        "EtherIP interface {name}: another has the same local and remote address"
+                    ));
+                }
+            }
             // A packet to an SRv6 L2 or EVPN SID finds its interface by the SID.
             let sids = |k: &ruster_core::OverlayKind| match k {
                 ruster_core::OverlayKind::Srv6L2 { sid, .. } => vec![*sid],
@@ -1337,6 +1349,11 @@ pub(crate) fn build(
         if let (Key::BridgeMac { bridge, mac }, Value::BridgeMac { interface, vtep }) = (key, value)
         {
             let member = active.get(interface.as_str()).map(|&(id, _)| id);
+            // A row for an interface that is no member of the bridge is left out
+            // whatever it says.
+            let member = member.filter(|member| {
+                bridge_at(bridge).is_some_and(|at| bridges[at].1.members.contains(member))
+            });
             if let (Some(at), Some(member)) = (bridge_at(bridge), member) {
                 // On a VXLAN member, behind one of its VTEPs; on any other, behind
                 // none.

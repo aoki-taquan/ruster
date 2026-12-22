@@ -750,6 +750,10 @@ fn route<T: TraceSink>(
                 .route_lookup(crate::Ipv4Address::from_octets(remote.octets()))
                 .ok_or(DropReason::OverlayNoRoute)?;
             let egress = route.egress();
+            // A discard or reject route is no way to the remote end.
+            if egress == IfId::DISCARD || egress == IfId::REJECT {
+                return Err(DropReason::OverlayNoRoute);
+            }
             let target = route
                 .next_hop()
                 .unwrap_or(crate::Ipv4Address::from_octets(remote.octets()));
@@ -774,6 +778,9 @@ fn route<T: TraceSink>(
             let (egress, next_hop) = fib
                 .next_hop(remote.octets())
                 .ok_or(DropReason::OverlayNoRoute)?;
+            if egress == IfId::DISCARD || egress == IfId::REJECT {
+                return Err(DropReason::OverlayNoRoute);
+            }
             match fib.neighbor(egress, next_hop) {
                 Some(mac) => {
                     trace.record(TraceEvent::Ipv6Routed { egress, next_hop });
