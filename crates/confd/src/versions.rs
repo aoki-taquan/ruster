@@ -18,7 +18,8 @@
 //! ```
 //!
 //! A `confirm.toml` for a version that is not the latest is from a crash between
-//! writing it and writing the version, and is removed at start-up.
+//! writing it and writing the version, and is removed at start-up. While it cannot
+//! be removed, the number it names is not given to a version.
 //!
 //! The directory is made with mode 0700 and the files with 0600, since the lock form
 //! can hold PPPoE passwords. Each file is written to a temporary file, synced, renamed
@@ -52,12 +53,14 @@
 //!
 //! If none reads, confd does not start. A version file that does not read at all is
 //! left out with a line in the log. If the start-up file cannot be kept (a full disk, a
-//! directory confd cannot write), confd does not start either.
+//! directory confd cannot write), confd does not start either; the same when the
+//! version of step 2 or 3 cannot be kept. A version file that could not be deleted
+//! when it became the oldest stays until the next start.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -111,6 +114,10 @@ pub struct Versions {
     dir: Option<PathBuf>,
     list: Vec<Version>,
     waiting: Option<Waiting>,
+    /// The version a [`WAITING`] file that could not be removed names. No version
+    /// is kept under that number while the file is there: it would wait for
+    /// `ruster confirm` and go back, though nobody asked for that.
+    leftover: Option<u64>,
 }
 
 /// The latest version waits for `ruster confirm` ([`crate::apply`]); without it in
@@ -145,10 +152,30 @@ impl Versions {
             .mode(0o700)
             .create(&dir)
             .map_err(at)?;
+        // One made by hand, or by an earlier ruster, may be open to others. One that
+        // cannot be changed (a file system mounted read-only) still starts confd.
+        let mode = fs::metadata(&dir).map_err(at)?.permissions().mode();
+        if mode & 0o777 != 0o700 {
+            if let Err(error) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+                eprintln!(
+                    "ruster-confd: {}: mode {:o}, and it cannot be made 0700: {error}",
+                    dir.display(),
+                    mode & 0o777
+                );
+            }
+        }
         let mut found = Vec::new();
         for entry in fs::read_dir(&dir).map_err(at)? {
             let entry = entry.map_err(at)?;
             let name = entry.file_name();
+            // A temporary file left by a crash holds a configuration; it is of no use.
+            if name
+                .to_str()
+                .is_some_and(|n| n.starts_with('.') && n.ends_with(".toml.tmp"))
+            {
+                let _ = fs::remove_file(entry.path());
+                continue;
+            }
             // Exactly the names confd writes; a temporary file left by a crash, or
             // anything else, is not a version.
             let Some(number) = name
@@ -190,6 +217,7 @@ impl Versions {
             dir: Some(dir),
             list,
             waiting: None,
+            leftover: None,
         };
         versions.read_waiting()?;
         Ok(versions)
@@ -197,6 +225,12 @@ impl Versions {
 
     /// Reads [`WAITING`]. One for a version that is not the latest is from before a
     /// crash (the version was not written, or a newer one was) and is removed.
+    ///
+    /// One exception: step 2 of the start-up moves the wait to the next number before
+    /// it writes that version. If confd stopped in between, the file names the number
+    /// after the latest and goes back to a version before the latest (an apply always
+    /// goes back to the latest of its time). The latest version is then the one that
+    /// waited, and it still does.
     fn read_waiting(&mut self) -> Result<(), String> {
         let Some(dir) = &self.dir else {
             return Ok(());
@@ -219,6 +253,23 @@ impl Versions {
             self.waiting = Some(waiting);
             return Ok(());
         }
+        if let Some(latest) = latest.filter(|latest| {
+            waiting.version == latest + 1
+                && waiting.back_to < *latest
+                && self.get(waiting.back_to).is_some()
+        }) {
+            let waiting = Waiting {
+                version: latest,
+                ..waiting
+            };
+            // If it cannot be written back, the next start reads it the same way.
+            if let Err(error) = self.set_waiting(Some(waiting)) {
+                eprintln!("ruster-confd: {error}");
+                self.waiting = Some(waiting);
+                self.leftover = None;
+            }
+            return Ok(());
+        }
         eprintln!(
             "ruster-confd: {}: version {} is not the latest, or version {} is not kept; \
              nothing waits for confirmation",
@@ -226,7 +277,13 @@ impl Versions {
             waiting.version,
             waiting.back_to
         );
-        self.set_waiting(None)
+        self.leftover = Some(waiting.version);
+        // Not removed: confd starts, and no version is kept under that number
+        // until the file is gone ([`Self::commit`]).
+        if let Err(error) = self.set_waiting(None) {
+            eprintln!("ruster-confd: {error}");
+        }
+        Ok(())
     }
 
     /// The version waiting for `ruster confirm`, if one is.
@@ -250,6 +307,14 @@ impl Versions {
             },
         };
         let written = written.map_err(|e| format!("{WAITING}: {e}"));
+        match (&written, &waiting) {
+            (Ok(()), _) => self.leftover = None,
+            // The file may be the old one or, renamed and not synced, the new one.
+            (Err(_), Some(new)) => self.leftover = self.leftover.or(Some(new.version)),
+            (Err(_), None) => {
+                self.leftover = self.leftover.or(self.waiting.map(|w| w.version));
+            }
+        }
         if written.is_ok() || waiting.is_none() {
             self.waiting = waiting;
         }
@@ -271,7 +336,15 @@ impl Versions {
 
     /// Keeps a new version and returns its number. On an error nothing is kept.
     pub fn commit(&mut self, how: &str, lock: &str, toml: Option<&str>) -> Result<u64, String> {
-        let number = self.latest().map_or(1, |v| v.number + 1);
+        let mut number = self.latest().map_or(1, |v| v.number + 1);
+        // A wait that could not be removed names this number: it is removed now, or
+        // else the number is left unused.
+        if self.leftover == Some(number) && self.waiting.is_none() {
+            if let Err(error) = self.set_waiting(None) {
+                eprintln!("ruster-confd: {error}; version {number} is left unused");
+                number += 1;
+            }
+        }
         let version = Version {
             number,
             time: unix_now(),
@@ -288,7 +361,8 @@ impl Versions {
         while self.list.len() > KEEP {
             let old = self.list.remove(0);
             if let Some(dir) = &self.dir {
-                // One left behind is deleted with the next.
+                // One left behind stays until someone removes it: it is read again
+                // at the next start, and deleted when it is the oldest then.
                 let _ = fs::remove_file(dir.join(file_name(old.number)));
             }
         }
@@ -343,20 +417,31 @@ impl Versions {
         };
         // The newest older version that reads, so that a router keeps running after an
         // update; the person is told loudly to check it.
-        let older = self.list.iter().rev().skip(1).find_map(|version| {
-            read(version)
-                .ok()
-                .map(|(config, candidate)| (version.clone(), config, candidate))
-        });
+        let mut skipped = String::new();
+        let older = self
+            .list
+            .iter()
+            .rev()
+            .skip(1)
+            .find_map(|version| match read(version) {
+                Ok((config, candidate)) => Some((version.clone(), config, candidate)),
+                Err(error) => {
+                    let _ = write!(skipped, "; version {}: {error}", version.number);
+                    None
+                }
+            });
         let Some((older, config, candidate)) = older else {
-            return Err(latest_error);
+            return Err(format!("{latest_error}{skipped}"));
         };
         let how = format!(
             "version {} again at start-up: version {number} does not read",
             older.number
         );
-        // The version that waited for `ruster confirm` is not the one running.
-        self.set_waiting(None)?;
+        // The version that waited for `ruster confirm` is not the one running. A
+        // wait that cannot be removed names that version, not the one kept below.
+        if let Err(error) = self.set_waiting(None) {
+            eprintln!("ruster-confd: {error}");
+        }
         let (lock, toml) = match &candidate {
             Some(candidate) => (candidate.lock.as_str(), candidate.toml.as_deref()),
             None => (older.lock.as_str(), older.toml.as_deref()),
@@ -366,8 +451,8 @@ impl Versions {
             config,
             from: format!("version {new} ({how})"),
             warning: Some(format!(
-                "{latest_error}; started with version {} instead (kept as version {new}). \
-                 Check the configuration and apply it again",
+                "{latest_error}{skipped}; started with version {} instead (kept as version \
+                 {new}). Check the configuration and apply it again",
                 older.number
             )),
         })
