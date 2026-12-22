@@ -118,8 +118,8 @@ use crate::part::{Checked, Module};
 use crate::versions::{unix_now, utc, Versions, Waiting};
 use crate::{diff, file, Confd, Config, PeerKind};
 
-/// The largest configuration file accepted.
-const LIMIT: usize = 1 << 20;
+/// The largest message accepted: a configuration file and the little around it.
+pub const LIMIT: usize = 1 << 20;
 
 /// How long a new configuration waits for the processes' answers before 5.04.
 pub const ANSWER_WAIT_MS: u64 = 3_000;

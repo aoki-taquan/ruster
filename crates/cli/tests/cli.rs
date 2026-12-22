@@ -86,3 +86,23 @@ fn show_and_route_fail_clearly_without_a_router() {
     assert!(!ok);
     assert!(text.contains("PPPoE session"), "{text}");
 }
+
+/// confd would only close the connection on a file this large: the CLI says so
+/// instead, before it looks for the router.
+#[test]
+fn a_file_too_large_for_confd_is_not_sent() {
+    let dir = std::env::temp_dir().join(format!("ruster-cli-large-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let large = dir.join("large.toml");
+    std::fs::write(&large, format!("# {}\n", "x".repeat(1 << 20))).unwrap();
+    let path = large.to_str().unwrap();
+    for command in ["apply", "diff"] {
+        let (ok, text) = ruster(&["--run-dir", dir.to_str().unwrap(), command, path]);
+        assert!(!ok, "{command}: {text}");
+        assert!(
+            text.contains("confd takes a file of at most"),
+            "{command}: {text}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

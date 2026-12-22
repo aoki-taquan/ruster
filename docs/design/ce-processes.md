@@ -74,7 +74,7 @@ socketを作るのは今までどおりconfdとribdで、ディレクトリが�
 
 たとえば`pppoe`の部分（PPPoEのパスワードを含む）を`ruster-pppoed`だけに渡すには、`pppoed`ユーザーだけが入る
 グループ`pppoed`を使い、systemdのtmpfiles.dに次のように書く。`ruster-admin`は、`ruster apply`などを使う
-運用者だけが入るグループ。
+運用者だけが入るグループ。運用者は、上の段のディレクトリを通るために`ruster`グループにも入る。
 
 ```
 d /run/ruster                        2750 root   ruster -
