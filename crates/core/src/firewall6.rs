@@ -23,6 +23,9 @@
 //!   Header" are not looked into and are dropped.
 //! - TCP and UDP checksums, port 0 and a TCP data offset past the payload are not
 //!   checked here (the destination does).
+//! - What another VRF leaks into the default VRF (a `lookup-vrf` route) and sends
+//!   out of its interfaces is judged like the default VRF's own. Rules can name
+//!   only the default VRF's interfaces, so a rule with no ingress also admits it.
 //! - With the firewall on, a packet from the default VRF with no route is dropped
 //!   without a Destination Unreachable (IPv4 asks the rules whether it would pass).
 //! - ICMPv6 other than Echo and the four errors is dropped (ND is not forwarded).

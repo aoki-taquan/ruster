@@ -4,10 +4,10 @@
 # VRF's firewall, whose rules name only the default VRF's interfaces: what red looks
 # up in the default VRF and sends out of its interfaces is judged by those rules
 # (red's TCP passes, its ping does not), the replies pass by its state, and the
-# VRFs stay apart.
+# VRFs stay apart. The same holds for IPv6.
 #
-#   red  (10.0.0.10) -- [r-red  vrf red ]
-#   blue (10.0.0.10) -- [r-blue vrf blue]  router  [r-up default] -- shared (198.51.100.10)
+#   red  (10.0.0.10, 2001:db8:a::10) -- [r-red  vrf red ]
+#   blue (10.0.0.10) -- [r-blue vrf blue]  router  [r-up default] -- shared (198.51.100.10, 2001:db8:f::10)
 #
 # red looks 198.51.100.0/24 up in the default VRF, and the default VRF sends
 # 10.0.0.0/24 back out of r-red. blue has no way out. Run as root after `cargo build`:
@@ -48,12 +48,20 @@ nsx "$router" sysctl -qw net.ipv4.ip_forward=0
 link "$red" h0 r-red 02:00:00:00:00:01 10.0.0.10/24 10.0.0.1
 link "$blue" h0 r-blue 02:00:00:00:00:02 10.0.0.10/24 10.0.0.1
 link "$shared" h0 r-up 02:00:00:00:00:03 198.51.100.10/24 198.51.100.1
+link6() { # host-ns address/len, the router's link-local address
+  nsx "$1" sysctl -qw net.ipv6.conf.h0.accept_dad=0
+  nsx "$1" ip addr add "$2" dev h0 nodad
+  nsx "$1" ip -6 route add default via "$3" dev h0
+}
+link6 "$red" 2001:db8:a::10/64 fe80::ff:fe00:1
+link6 "$shared" 2001:db8:f::10/64 fe80::ff:fe00:3
 
 cat > "$work/router.toml" <<'TOML'
 [[interface]]
 name = "r-red"
 mac = "02:00:00:00:00:01"
 ipv4 = "10.0.0.1/24"
+ipv6 = ["2001:db8:a::1/64"]
 vrf = "red"
 
 [[interface]]
@@ -66,6 +74,7 @@ vrf = "blue"
 name = "r-up"
 mac = "02:00:00:00:00:03"
 ipv4 = "198.51.100.1/24"
+ipv6 = ["2001:db8:f::1/64"]
 
 # red reaches the shared host through the default VRF.
 [[route]]
@@ -76,6 +85,16 @@ lookup-vrf = "default"
 # The default VRF sends red's addresses back to red.
 [[route]]
 prefix = "10.0.0.0/24"
+interface = "r-red"
+
+# The same for IPv6.
+[[route]]
+vrf = "red"
+prefix = "2001:db8:f::/64"
+lookup-vrf = "default"
+
+[[route]]
+prefix = "2001:db8:a::/64"
 interface = "r-red"
 
 # Rules are the default VRF's: the shared host may ping the router, and red's
@@ -89,6 +108,11 @@ ingress = "r-up"
 action = "accept"
 protocol = "tcp"
 source = "10.0.0.0/24"
+
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+source = "2001:db8:a::/64"
 TOML
 
 run_dir="$work/run"
@@ -149,6 +173,42 @@ if nsx "$shared" timeout 2 bash -c 'exec 3<>/dev/tcp/10.0.0.10/2222' 2>/dev/null
   fail "the shared host opened TCP into red"
 fi
 echo "ok: the shared host cannot open TCP into red"
+
+# IPv6: the same rules for red's prefix.
+nsx "$shared" python3 -c '
+import socket
+s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("2001:db8:f::10", 8086)); s.listen(8); s.settimeout(30)
+while True:
+    c, peer = s.accept(); c.sendall(peer[0].encode()); c.close()
+' >/dev/null 2>"$work/server6.log" &
+pids+=("$!")
+listening "$shared" 8086
+seen=""
+for _ in $(seq 1 10); do
+  seen=$(nsx "$red" timeout 2 python3 -c '
+import socket
+s = socket.create_connection(("2001:db8:f::10", 8086), timeout=1)
+print(s.recv(100).decode())' 2>/dev/null) && break
+done
+[[ "$seen" == 2001:db8:a::10 ]] || fail "red's IPv6 TCP, which a rule accepts, does not reach the shared host (saw '$seen')"
+echo "ok: red's IPv6 TCP into the default VRF passes its firewall by a rule, and the replies come back"
+if nsx "$red" ping -6 -c 2 -i 0.2 -W 1 2001:db8:f::10 >/dev/null 2>&1; then
+  fail "red's IPv6 ping passed the default VRF's firewall"
+fi
+echo "ok: red's IPv6 ping, which no rule accepts, does not"
+nsx "$red" python3 -c '
+import socket
+s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("2001:db8:a::10", 2226)); s.listen(4); s.settimeout(15)
+while True: s.accept()[0].close()
+' >/dev/null 2>"$work/red-server6.log" &
+pids+=("$!")
+listening "$red" 2226
+if nsx "$shared" timeout 2 bash -c 'exec 3<>/dev/tcp/2001:db8:a::10/2226' 2>/dev/null; then
+  fail "the shared host opened IPv6 TCP into red"
+fi
+echo "ok: the shared host cannot open IPv6 TCP into red"
 
 if connect "$blue" >/dev/null; then fail "blue reaches the shared host"; fi
 echo "ok: blue cannot reach the shared host"
