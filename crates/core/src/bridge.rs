@@ -224,6 +224,9 @@ fn is_reserved(mac: &[u8; 6]) -> bool {
     mac[..5] == [0x01, 0x80, 0xc2, 0x00, 0x00] && mac[5] <= 0x0f
 }
 
+/// How many places the sweep moves on when an address finds the table full.
+const LEARN_SWEEP: usize = 8;
+
 impl MacTable {
     /// A table for at most `capacity` entries (learned and static, of all bridges),
     /// hashed with `key`. No bridge is set until [`MacTable::republish`].
@@ -521,8 +524,15 @@ impl MacTable {
             return Learned::Moved;
         }
         if full || self.len >= self.capacity {
-            self.bridges[usize::from(bridge)].counters.limited += 1;
-            return Learned::Limited;
+            // Entries past their age still hold their places until the sweep comes
+            // to them: it is moved on a little, and the address is learned if that
+            // made room.
+            self.age(now_ms, LEARN_SWEEP);
+            let state = &self.bridges[usize::from(bridge)];
+            if state.learned >= state.limits.max_macs || self.len >= self.capacity {
+                self.bridges[usize::from(bridge)].counters.limited += 1;
+                return Learned::Limited;
+            }
         }
         self.insert(Slot {
             used: true,
@@ -1373,6 +1383,20 @@ mod tests {
         t.age(400_000, 1_000);
         assert!(t.is_empty());
         assert_eq!(t.counters().next().unwrap().aged, 2);
+    }
+
+    /// Entries past their age that nothing looked up do not keep a full bridge from
+    /// learning: the few frames it takes to come to them, at most.
+    #[test]
+    fn a_full_bridge_learns_again_once_its_entries_have_aged() {
+        let mut t = table(16, 2);
+        assert_eq!(t.learn(0, A, P1, None, 0), Learned::New);
+        assert_eq!(t.learn(0, B, P1, None, 0), Learned::New);
+        let c = [2, 0, 0, 0, 0, 9];
+        assert_eq!(t.learn(0, c, P1, None, 1), Learned::Limited);
+        let learned = (0..8).any(|_| t.learn(0, c, P1, None, 400_000) == Learned::New);
+        assert!(learned);
+        assert_eq!(t.send(0, &c, 400_001), Some((P1, None)));
     }
 
     #[test]
