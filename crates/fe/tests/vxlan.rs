@@ -756,3 +756,40 @@ fn an_arp_request_for_an_evpn_host_is_answered_on_the_local_port() {
     bench.send(P1, request([192, 0, 2, 20]));
     assert_eq!(bench.fe.counters().bridge_proxied, 1);
 }
+
+/// A flood target that is the local address of another VXLAN interface is the
+/// router itself: it is not taken.
+#[test]
+fn another_vtep_of_the_router_s_own_is_no_flood_target() {
+    const OTHER: [u8; 4] = [198, 51, 100, 77];
+    let mut bench = Bench::with(&[
+        iface("vx1", [2, 0, 0, 0, 0, 0xf]),
+        Change::set(
+            Key::Vxlan {
+                interface: "vx1".into(),
+            },
+            Value::Vxlan {
+                vni: 200,
+                local: IpAddr::from(OTHER),
+                remotes: vec![],
+                port: 4789,
+                underlay_vrf: "default".into(),
+            },
+        ),
+        member("vx1"),
+    ]);
+    bench.change(&[vxlan("vx0", 100, &[])]);
+    let token = bench
+        .routes
+        .patch(&[Change::set(
+            Key::EvpnFlood {
+                vni: 100,
+                vtep: IpAddr::from(OTHER),
+            },
+            Value::EvpnFlood,
+        )])
+        .unwrap();
+    settle(&mut bench.fe, &mut bench.routes, token);
+    let broadcast = frame([0xff; 6], H1, 60);
+    assert_eq!(bench.send(P1, broadcast), vec![]);
+}

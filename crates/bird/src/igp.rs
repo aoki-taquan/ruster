@@ -147,7 +147,8 @@ fn has_ipv6(name: &str, connected: &[ruster_config::Connected]) -> bool {
 /// A router ID for IS-IS alone: the last four octets of the NET's system ID (the
 /// six octets before the NSEL), so that it stays the same across restarts. When
 /// those are all zero (bird-rs takes 0.0.0.0 as no router ID), the first four; none
-/// for an all-zero system ID.
+/// for an all-zero system ID. Two system IDs can give one router ID (six octets
+/// into four); the operator gives `router-id` then.
 pub fn isis_router_id(net: &str) -> Option<Ipv4Addr> {
     let hex: String = net.chars().filter(|c| *c != '.').collect();
     // ... system ID (12 hex digits), NSEL (2).

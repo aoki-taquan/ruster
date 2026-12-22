@@ -222,7 +222,10 @@ pub fn connected(interfaces: &[InterfaceConfig]) -> Vec<Connected> {
 }
 
 /// The router's EVPN VNIs: its VXLAN and SRv6 EVPN interfaces that are bridge
-/// members, with their bridges (`docs/design/router-box.md`, "bird-rs").
+/// members, with their bridges (`docs/design/router-box.md`, "bird-rs"). A VXLAN
+/// interface whose underlay is not the default VRF is left out and keeps to its
+/// configured VTEPs: the routing daemon resolves remote VTEPs in the default VRF
+/// only.
 pub fn evpn_vnis(
     vxlan: &[crate::vxlan::Vxlan],
     srv6: &crate::srv6::Srv6,
@@ -236,6 +239,9 @@ pub fn evpn_vnis(
     };
     let mut out = Vec::new();
     for v in vxlan {
+        if v.underlay_vrf != ruster_proto::table::DEFAULT_VRF {
+            continue;
+        }
         if let Some(bridge) = bridge_of(&v.name) {
             out.push(ruster_config::EvpnVni {
                 vni: v.vni,
@@ -280,7 +286,6 @@ pub(crate) fn check_evpn(
     bgp: Option<&ruster_config::Bgp>,
     daemon: ruster_config::RoutingDaemon,
     vnis: &[ruster_config::EvpnVni],
-    vxlan: &[crate::vxlan::Vxlan],
 ) -> Result<(), String> {
     if !bgp.is_some_and(|b| b.neighbor.iter().any(|n| n.evpn)) {
         return Ok(());
@@ -307,18 +312,6 @@ pub(crate) fn check_evpn(
         }
         if vnis[..at].iter().any(|o| o.vni == vni.vni) {
             return Err(format!("bgp: evpn VNI {} twice", vni.vni));
-        }
-        // The routing daemon resolves the remote VTEPs in the default VRF only.
-        let elsewhere = vxlan.iter().find(|v| {
-            v.vni == vni.vni
-                && vni.encapsulation == "vxlan"
-                && v.underlay_vrf != ruster_proto::table::DEFAULT_VRF
-        });
-        if let Some(v) = elsewhere {
-            return Err(format!(
-                "bgp: evpn takes a VXLAN of the default VRF; {} has underlay-vrf {:?}",
-                v.name, v.underlay_vrf
-            ));
         }
     }
     if vnis.len() > 1 && vnis.iter().any(|v| v.encapsulation == "srv6") {

@@ -244,11 +244,20 @@ fn an_evpn_neighbor_needs_bird_rs_and_one_vni_and_the_bird_part_has_it() {
     let big = one.replace("vni = 100,", "vni = 70000,");
     let error = file::parse(&big).unwrap_err();
     assert!(error.contains("at most 65535"), "{error}");
-    // The VTEPs are resolved in the default VRF only.
+    // The VTEPs are resolved in the default VRF only: a VXLAN interface over
+    // another VRF is no EVPN VNI, and keeps to its configured VTEPs.
     let red = one.replace(
         "local = \"198.51.100.1\"",
         "local = \"10.4.0.1\", underlay-vrf = \"red\"",
     );
     let error = file::parse(&red).unwrap_err();
-    assert!(error.contains("VXLAN of the default VRF"), "{error}");
+    assert!(error.contains("needs a VXLAN"), "{error}");
+    let red = br1.replace(
+        "vni = 200, local = \"198.51.100.1\"",
+        "vni = 200, local = \"10.4.0.1\", underlay-vrf = \"red\"",
+    );
+    let config = file::parse(&evpn("bird-rs", &red, "\"p1\", \"vx0\"")).unwrap();
+    let part = ruster_config::parse_frr_part(&Module::Bird.part(&config)).unwrap();
+    let got: Vec<u32> = part.evpn.iter().map(|v| v.vni).collect();
+    assert_eq!(got, [100]);
 }
