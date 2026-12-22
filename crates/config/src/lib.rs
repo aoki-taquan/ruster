@@ -97,7 +97,7 @@
 //!
 //! [[interface]]                # a bridge and its own interface (IRB), after its members
 //! name = "br0"
-//! bridge = { members = ["lan", "lan.10"] }  # ports, VLANs, EtherIP, SRv6 L2, one VXLAN
+//! bridge = { members = ["lan", "lan.10"] }  # ports, VLANs, EtherIP, SRv6 L2, VXLAN
 //! ipv4 = "192.0.2.1/24"        # optional: the IRB routes like any interface
 //! # mac is the first port's or VLAN's, and mtu the smallest member's, when left out.
 //! # In bridge, optional:
