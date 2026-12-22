@@ -542,6 +542,11 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         return Err("give at most one map-e and one nat".into());
     }
     let mut map_e_from = None;
+    let map_e_forward = lock
+        .map_e
+        .first()
+        .map(|entry| entry.forward.clone())
+        .unwrap_or_default();
     let map_e = match lock.map_e.into_iter().next() {
         // The delegated prefix comes at run time ([`crate::delegated`]): checked now
         // with a prefix of the rule's that holds the EA bits.
@@ -809,8 +814,11 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         .iter()
         .filter_map(|i| i.ipv4.map(|(address, _)| address))
         .collect();
-    let nat_forwards = match &nat_entry {
-        Some(entry) => nat_forwards(&entry.forward, &router)?,
+    // A MAP-E CE's: with the prefix given, each port is one of its ports; with
+    // prefix-from they are known at run time ([`crate::delegated`]).
+    let map_e_forwards_given = nat_forwards("map-e", &map_e_forward, &router)?;
+    let mut nat_forwards = match &nat_entry {
+        Some(entry) => nat_forwards("nat", &entry.forward, &router)?,
         None => Vec::new(),
     };
     // A forwarded UDP port is NAT's: not one the router itself listens on at
@@ -862,6 +870,15 @@ pub fn config(lock: Lock) -> Result<Config, String> {
                 via: None,
             },
         });
+        let (fit, misfit) = map_e_forwards(map_e_forwards_given, &mapped.ports);
+        if let Some(forward) = misfit.first() {
+            return Err(format!(
+                "map-e forward: port {} is not one of the CE's ports ({})",
+                forward.external_port,
+                ports_text(&mapped.ports)
+            ));
+        }
+        nat_forwards = fit;
         nat = Some(mapped);
         // What of the delegated prefix no more specific route holds is dropped, not sent
         // back upstream (RFC 7084 WPD-5).
@@ -1456,6 +1473,28 @@ fn port_range(text: &str) -> Option<(u16, u16)> {
     }
 }
 
+/// `ports` for a message: the range, or the first ranges of a port set.
+pub(crate) fn ports_text(ports: &NatPorts) -> String {
+    match *ports {
+        NatPorts::Range { first, last } => format!("{first}-{last}"),
+        NatPorts::Psid {
+            offset,
+            length,
+            psid,
+        } => {
+            let rest = 16 - u32::from(offset) - u32::from(length);
+            let range = |a: u32| {
+                let first = (a << (16 - u32::from(offset))) | (u32::from(psid) << rest);
+                format!("{first}-{}", first + (1 << rest) - 1)
+            };
+            // The blocks are numbered from 1 to 2^offset - 1.
+            let blocks: Vec<String> = (1..1u32 << offset).take(3).map(range).collect();
+            let more = if (1u32 << offset) > 4 { ", ..." } else { "" };
+            format!("{}{more}", blocks.join(", "))
+        }
+    }
+}
+
 /// The NAT's ports, `"1024-32767"`.
 fn nat_ports(at: &str, text: &str) -> Result<(u16, u16), String> {
     match port_range(text) {
@@ -1466,15 +1505,46 @@ fn nat_ports(at: &str, text: &str) -> Result<(u16, u16), String> {
     }
 }
 
-/// The static mappings of `[[nat.forward]]`, in the order of the file.
+/// Whether `port` is one of `ports`: for a MAP-E port set, RFC 7597 section 5.1.
+pub(crate) fn in_ports(ports: &NatPorts, port: u16) -> bool {
+    match *ports {
+        NatPorts::Range { first, last } => (first..=last).contains(&port),
+        NatPorts::Psid {
+            offset,
+            length,
+            psid,
+        } => {
+            let rest = 16 - u32::from(offset) - u32::from(length);
+            let port = u32::from(port);
+            port >> (16 - u32::from(offset)) != 0
+                && (port >> rest) & ((1 << length) - 1) == u32::from(psid)
+        }
+    }
+}
+
+/// The forwards of a MAP-E CE whose NAT has `ports`: those it can make, and those
+/// whose port is not one of a port set's (behind a shared address only the port
+/// set's ports reach the CE).
+pub(crate) fn map_e_forwards(
+    forwards: Vec<NatMapping>,
+    ports: &NatPorts,
+) -> (Vec<NatMapping>, Vec<NatMapping>) {
+    forwards.into_iter().partition(|forward| {
+        matches!(ports, NatPorts::Range { .. }) || in_ports(ports, forward.external_port)
+    })
+}
+
+/// The static mappings of the `[[nat.forward]]` or `[[map-e.forward]]` entries
+/// of `section`, in the order of the file.
 /// `router` are the addresses the configuration gives the router's interfaces.
-fn nat_forwards(
+pub(crate) fn nat_forwards(
+    section: &str,
     forwards: &[ruster_config::NatForward],
     router: &[Ipv4Addr],
 ) -> Result<Vec<NatMapping>, String> {
     let mut out: Vec<NatMapping> = Vec::with_capacity(forwards.len());
     for (number, forward) in forwards.iter().enumerate() {
-        let at = format!("nat forward {}", number + 1);
+        let at = format!("{section} forward {}", number + 1);
         let protocol = match forward.protocol.as_str() {
             "tcp" => Protocol::Tcp,
             "udp" => Protocol::Udp,
@@ -1516,7 +1586,7 @@ fn nat_forwards(
         });
         if out.iter().filter(|m| m.protocol == protocol).count() > NAT_FORWARDS_MAX {
             return Err(format!(
-                "nat: more than {NAT_FORWARDS_MAX} forwarded {} ports",
+                "{section}: more than {NAT_FORWARDS_MAX} forwarded {} ports",
                 forward.protocol
             ));
         }

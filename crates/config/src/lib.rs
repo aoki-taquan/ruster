@@ -118,6 +118,11 @@
 //! mtu = 1460                   # optional, 1460 when left out
 //! filtering = "endpoint-independent"  # optional, as for [nat]
 //!
+//! [[map-e.forward]]            # optional, as [[nat.forward]]; `port` must be one
+//! protocol = "tcp"             # of the CE's ports (with prefix-from, one that is
+//! port = 5136                  # not is left out, and the log says so)
+//! to = "192.168.1.10"
+//!
 //! [[route]]
 //! prefix = "0.0.0.0/0"         # or an IPv6 prefix such as "::/0"
 //! interface = "wan"
@@ -643,7 +648,7 @@ pub const VERSION: u32 = 1;
 ///
 /// A new key also goes into `tests/data/every-key.lock` (the test reads it with every
 /// key required, and checks that every list in it has an item).
-pub const LOCK_SHAPE: u64 = 0xb374_251f_6aa7_5cbd;
+pub const LOCK_SHAPE: u64 = 0xcb52_fd93_f662_0970;
 
 /// A bridge's ageing time, in seconds (IEEE 802.1Q 8.8.3, the recommended value).
 pub const BRIDGE_AGING_TIME: u32 = 300;
@@ -1097,6 +1102,9 @@ pub struct MapE {
     pub ipv4_id_rate_limit: bool,
     pub ports_per_host: u16,
     pub state_per_host: u16,
+    /// The forwarded ports, each one of the CE's ports.
+    #[serde(default)]
+    pub forward: Vec<NatForward>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

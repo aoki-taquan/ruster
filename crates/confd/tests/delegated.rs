@@ -239,6 +239,55 @@ fn a_map_e_ce_follows_the_delegated_prefix() {
     assert!(now.interfaces.iter().all(|i| i.name != "map"));
 }
 
+/// With `prefix-from` the CE's ports come with the prefix: the forwards whose
+/// port is among them are made, the others are left out.
+#[test]
+fn a_map_e_ce_forwards_the_ports_that_are_its_own() {
+    let forward = |port: u16| {
+        format!("\n[[map-e.forward]]\nprotocol = \"tcp\"\nport = {port}\nto = \"192.168.0.10\"\n")
+    };
+    // The last one is to the address the CE will get: it alone will not work
+    // (it is left out where the rows are made), and the others stay.
+    let to_the_ce = forward(2257).replace("192.168.0.10", "192.0.2.18");
+    let text = format!("{MAP_E}{}{}{to_the_ce}", forward(443), forward(2256));
+    let mut confd = Confd::new(file::parse(&text).unwrap());
+    let (a, b) = UnixStream::pair().unwrap();
+    confd.attach_source("dhcp6-wan", a).unwrap();
+    let mut source = Client::new(b).unwrap();
+    for _ in 0..50 {
+        confd.step(0);
+        source.poll();
+    }
+    assert!(confd.with_values().nat_forwards.is_empty(), "no CE yet");
+    source.patch(&[prefix(60)]).unwrap();
+    for _ in 0..50 {
+        confd.step(1);
+        source.poll();
+    }
+    // PSID 0x34 of 8 bits after 6: 1232-1235, 2256-2259, ...
+    let mapping = |to: &str, port| ruster_proto::table::NatMapping {
+        protocol: ruster_proto::table::Protocol::Tcp,
+        internal: to.parse().unwrap(),
+        internal_port: port,
+        external_port: port,
+    };
+    assert_eq!(
+        confd.with_values().nat_forwards,
+        [mapping("192.168.0.10", 2256), mapping("192.0.2.18", 2257)]
+    );
+    for _ in 0..50 {
+        confd.step(70_000);
+        source.poll();
+    }
+    assert!(
+        confd.with_values().nat_forwards.is_empty(),
+        "gone with the CE"
+    );
+    // What a forward of [nat] refuses is refused here when the file is read.
+    let bad = format!("{MAP_E}{}", forward(0));
+    assert!(file::parse(&bad).unwrap_err().contains("1 to 65535"));
+}
+
 #[test]
 fn a_map_e_prefix_from_is_checked() {
     let both = MAP_E.replace(

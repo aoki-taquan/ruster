@@ -110,6 +110,8 @@ struct MapEEntry {
     ipv4_id_rate_limit: Option<bool>,
     ports_per_host: Option<u16>,
     state_per_host: Option<u16>,
+    #[serde(default)]
+    forward: Vec<NatForwardEntry>,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +257,20 @@ struct RouteEntry {
 
 fn default_vrf(vrf: Option<String>) -> String {
     vrf.unwrap_or_else(|| DEFAULT_VRF.to_owned())
+}
+
+/// The forwarded ports of `[nat]` or `[map-e]`; the host's port is the forwarded
+/// one when left out.
+fn forwards(entries: Vec<NatForwardEntry>) -> Vec<crate::NatForward> {
+    entries
+        .into_iter()
+        .map(|forward| crate::NatForward {
+            protocol: forward.protocol,
+            port: forward.port,
+            to: forward.to,
+            to_port: forward.to_port.unwrap_or(forward.port),
+        })
+        .collect()
 }
 
 fn filtering(text: Option<String>) -> String {
@@ -571,16 +587,7 @@ pub fn resolve(text: &str) -> Result<Lock, String> {
         ipv4_id_rate_limit: entry.ipv4_id_rate_limit.unwrap_or(true),
         ports_per_host: entry.ports_per_host.unwrap_or(0),
         state_per_host: entry.state_per_host.unwrap_or(0),
-        forward: entry
-            .forward
-            .into_iter()
-            .map(|forward| crate::NatForward {
-                protocol: forward.protocol,
-                port: forward.port,
-                to: forward.to,
-                to_port: forward.to_port.unwrap_or(forward.port),
-            })
-            .collect(),
+        forward: forwards(entry.forward),
     });
     if let Some(entry) = &file.map_e {
         if entry.prefix.is_some() == entry.prefix_from.is_some() {
@@ -604,6 +611,7 @@ pub fn resolve(text: &str) -> Result<Lock, String> {
         ipv4_id_rate_limit: entry.ipv4_id_rate_limit.unwrap_or(true),
         ports_per_host: entry.ports_per_host.unwrap_or(0),
         state_per_host: entry.state_per_host.unwrap_or(0),
+        forward: forwards(entry.forward),
     });
     let dns = file
         .dns

@@ -126,7 +126,8 @@ pub(crate) fn with_delegated(base: &Config, sources: &Sources) -> Config {
 }
 
 /// Why the prefix the source of `map-e`'s `prefix-from` has now makes no CE, when
-/// it makes none; `interfaces` are those of the configuration in use.
+/// it makes none, or which forwarded ports the CE it makes leaves out;
+/// `interfaces` are those of the configuration in use.
 pub(crate) fn map_e_refused(
     base: &Config,
     sources: &Sources,
@@ -134,10 +135,26 @@ pub(crate) fn map_e_refused(
 ) -> Option<String> {
     let (entry, source) = base.map_e_from.as_ref()?;
     let (prefix, len, _, _) = sources.prefix(source)?;
-    let why = map_e_fit(interfaces, entry, (prefix, len)).err()?;
-    Some(format!(
-        "the prefix {prefix}/{len} of {source} makes no MAP-E CE: {why}"
-    ))
+    match map_e_fit(interfaces, entry, (prefix, len)) {
+        Err(why) => Some(format!(
+            "the prefix {prefix}/{len} of {source} makes no MAP-E CE: {why}"
+        )),
+        Ok((_, nat, _)) => {
+            let (_, left_out) = map_e_forwards(interfaces, entry, &nat.ports);
+            let ports: Vec<String> = left_out
+                .iter()
+                .map(|forward| forward.external_port.to_string())
+                .collect();
+            (!ports.is_empty()).then(|| {
+                format!(
+                    "the prefix {prefix}/{len} of {source} gives the MAP-E CE the ports {}: \
+                     the forwarded ports {} are not among them and are left out",
+                    crate::file::ports_text(&nat.ports),
+                    ports.join(", ")
+                )
+            })
+        }
+    }
 }
 
 /// The parts of the MAP-E CE of `prefix` ([`crate::file::map_e`]), or why there is
@@ -202,5 +219,28 @@ fn map_e(out: &mut Config, entry: &ruster_config::MapE, prefix: (Ipv6Addr, u8)) 
         });
     }
     out.interfaces.push(tunnel);
+    out.nat_forwards = map_e_forwards(&out.interfaces, entry, &nat.ports).0;
     out.nat = Some(nat);
+}
+
+/// The forwards of `entry` for a CE whose NAT has `ports`: those made, and those
+/// left out because their port is not one of the CE's.
+fn map_e_forwards(
+    interfaces: &[crate::InterfaceConfig],
+    entry: &ruster_config::MapE,
+    ports: &ruster_proto::table::NatPorts,
+) -> (
+    Vec<ruster_proto::table::NatMapping>,
+    Vec<ruster_proto::table::NatMapping>,
+) {
+    // Not the CE's own address, which the tunnel has: a forward to it is left out
+    // alone, where the rows are made, and the others stay.
+    let router: Vec<Ipv4Addr> = interfaces
+        .iter()
+        .filter(|i| i.name != entry.interface)
+        .filter_map(|i| i.ipv4.map(|(address, _)| address))
+        .collect();
+    // Checked when the configuration was taken.
+    let forwards = crate::file::nat_forwards("map-e", &entry.forward, &router).unwrap_or_default();
+    crate::file::map_e_forwards(forwards, ports)
 }
