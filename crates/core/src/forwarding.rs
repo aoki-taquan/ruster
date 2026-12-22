@@ -3328,10 +3328,12 @@ impl PacketDecision {
 /// leaves alone: an unfragmented IPv4 UDP or TCP packet to the public address on a
 /// port outside that NAT's pool, or an ICMPv4 error to it quoting such a packet
 /// that the router sent (from the public address, from a port outside the pool).
+/// A port of a static mapping (`udp_statics`) is NAT's wherever it is.
 fn outside_nat_pool(
     frame: &[u8],
     udp: Option<&Nat44UdpConfig>,
     tcp: Option<&Nat44TcpConfig>,
+    udp_statics: Option<&crate::Nat44StaticMappings>,
 ) -> bool {
     const IP: usize = crate::ETHERNET_HEADER_LEN;
     if packet::read_u16(frame, 12) != Some(crate::IPV4_ETHERTYPE) || frame.len() < IP + 20 {
@@ -3382,7 +3384,10 @@ fn outside_nat_pool(
             && !ports.contains(port)
     };
     match protocol {
-        17 => udp.is_some_and(|c| ours(c.public_address(), c.ports())),
+        17 => {
+            udp.is_some_and(|c| ours(c.public_address(), c.ports()))
+                && !udp_statics.is_some_and(|statics| statics.reserves(port))
+        }
         6 => tcp.is_some_and(|c| ours(c.public_address(), c.ports())),
         _ => false,
     }
@@ -3984,8 +3989,13 @@ where
         // UDP or TCP to the public address on a port outside the NAT pool is the
         // router's own (its services and the replies to its own traffic): NAT
         // leaves it alone and it is delivered as to any router address.
-        let to_router =
-            !foreign && outside_nat_pool(packet.bytes_mut(), nat44_udp_config, nat44_tcp_config);
+        let to_router = !foreign
+            && outside_nat_pool(
+                packet.bytes_mut(),
+                nat44_udp_config,
+                nat44_tcp_config,
+                nat44_udp.as_deref().map(Nat44UdpRuntime::static_mappings),
+            );
         let parked_nat = if foreign || to_router {
             Some((
                 nat44_udp_config.take(),

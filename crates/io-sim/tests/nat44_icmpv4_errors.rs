@@ -1853,3 +1853,53 @@ fn a_flood_naming_one_remote_leaves_the_hosts_other_paths_alone() {
         assert_eq!(delivered_count(&mut world, 1_000, &flood, 5), 0);
     }
 }
+
+/// ICMPv4 errors about the packets of a static UDP mapping (port forwarding) are
+/// translated both ways, with no mapping or peer to go by: the host's error about
+/// a packet an outside endpoint sent in, with nothing sent out before it, and an
+/// outside router's error about a packet the host sent from its static port.
+#[test]
+fn errors_about_a_static_udp_mapping_are_translated_both_ways() {
+    const SERVICE: u16 = 8_053;
+    let mut world = World::new(false);
+    let fixed = ruster_core::Nat44StaticMappings::new(&[ruster_core::Nat44StaticMapping {
+        internal_address: H1,
+        internal_port: P1,
+        external_port: SERVICE,
+    }])
+    .unwrap();
+    world.udp.install_static_mappings(fixed, 0).unwrap();
+
+    // In first: the host says the port is unreachable.
+    let (sent, delivered) = world.reply(SERVICE, false);
+    assert_eq!(&delivered[30..34], &H1.octets());
+    assert_eq!(&delivered[36..38], &P1.to_be_bytes());
+    let error = icmp_error(H1, REMOTE, 3, 3, &delivered);
+    world.run(LAN, error.clone());
+    assert_translated(
+        &mut world,
+        &error,
+        WAN,
+        GW_MAC,
+        PUBLIC,
+        REMOTE,
+        &after_one_hop(&sent),
+    );
+
+    // Out: a router on the way reports about the host's packet.
+    let original = udp_frame(H1, REMOTE, P1, 53);
+    let outbound = world.establish(H1, P1, false);
+    assert_eq!(public_source_port(&outbound), SERVICE);
+    let error = icmp_error(ROUTER, PUBLIC, 3, 1, &outbound);
+    world.run(WAN, error.clone());
+    assert_translated(
+        &mut world,
+        &error,
+        LAN,
+        H1_MAC,
+        ROUTER,
+        H1,
+        &after_one_hop(&original),
+    );
+    assert_eq!(world.udp.counters().mappings_created, 0);
+}

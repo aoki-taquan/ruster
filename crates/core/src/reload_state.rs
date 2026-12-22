@@ -49,6 +49,9 @@ pub enum StateCarryConflict {
     /// never come down to it, because its expired slots are taken over one
     /// for one.
     Quota,
+    /// NAT44: a static mapping was added whose external port a live mapping
+    /// holds.
+    StaticMapping,
     /// Firewall: re-evaluating every carried flow against changed rules
     /// would exceed [`crate::FIREWALL_CARRY_REEVALUATION_BUDGET`] rule
     /// evaluations, so the apply flushes instead of stalling the worker.
@@ -77,6 +80,7 @@ impl StateCarryOutcome {
                 StateCarryConflict::Filtering => "flushed:filtering",
                 StateCarryConflict::Timers => "flushed:timers",
                 StateCarryConflict::Quota => "flushed:quota",
+                StateCarryConflict::StaticMapping => "flushed:static-mapping",
                 StateCarryConflict::ReevaluationBudget => "flushed:reevaluation-budget",
             },
         }

@@ -1079,3 +1079,92 @@ fn spoofed_syns_are_capped_per_remote_and_inside_hosts_keep_capacity() {
         );
     }
 }
+
+/// A static mapping (port forwarding) is open to every outside endpoint in every
+/// filtering mode, with nothing sent out first; the firewall still judges the
+/// packet as it leaves for the inside host, and what it denies commits nothing.
+#[test]
+fn a_static_mapping_is_open_in_every_mode_and_the_firewall_still_judges() {
+    const SERVICE: u16 = 53;
+    let (routes, interfaces, neighbors, bindings) = topology();
+    let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings).unwrap();
+    let any = prefix(Ipv4Address::from_octets([0; 4]), 0);
+    let lan = prefix(Ipv4Address::from_octets([10, 0, 0, 0]), 24);
+    let outbound_rule = rule(
+        10,
+        LAN,
+        WAN,
+        lan,
+        any,
+        FirewallProtocol::Udp,
+        ports(1, u16::MAX),
+    );
+    // Written with the inside address and port.
+    let inbound_rule = rule(
+        30,
+        WAN,
+        LAN,
+        any,
+        prefix(HOST, 32),
+        FirewallProtocol::Udp,
+        ports(PORT, PORT),
+    );
+    for filtering in [
+        Nat44Filtering::EndpointIndependent,
+        Nat44Filtering::AddressDependent,
+        Nat44Filtering::AddressAndPortDependent,
+    ] {
+        for rules in [&[outbound_rule][..], &[outbound_rule, inbound_rule][..]] {
+            let udp_config = udp_config(&snapshot, filtering);
+            let tcp_config = tcp_config(&snapshot, filtering);
+            let mut udp_mappings = [Nat44UdpMappingSlot::default(); 1];
+            let mut udp_peers = [Nat44UdpPeerSlot::default(); 2];
+            let mut udp_indexes =
+                UdpTestIndexes::new(udp_config, udp_mappings.len(), udp_peers.len());
+            let mut udp_nat = udp_indexes.runtime(udp_config, &mut udp_mappings, &mut udp_peers);
+            udp_nat
+                .install_static_mappings(
+                    ruster_core::Nat44StaticMappings::new(&[ruster_core::Nat44StaticMapping {
+                        internal_address: HOST,
+                        internal_port: PORT,
+                        external_port: SERVICE,
+                    }])
+                    .unwrap(),
+                    0,
+                )
+                .unwrap();
+            let mut tcp_mappings = [Nat44TcpMappingSlot::default(); 1];
+            let mut tcp_sessions = [Nat44TcpSessionSlot::default(); 2];
+            let mut tcp_nat =
+                support::tcp_runtime(tcp_config, &mut tcp_mappings, &mut tcp_sessions);
+            let firewall_config = firewall_config(&snapshot, rules);
+            let mut firewall_slots = [FirewallStateSlot::default(); 8];
+            let mut firewall = FirewallRuntime::new(firewall_config, &mut firewall_slots);
+            let mut io = SimIo::new();
+            let inbound = udp(REMOTE2, PUBLIC, 9_000, SERVICE);
+            io.inject(WAN, inbound.clone());
+            io.run_nat44_udp_and_tcp_with_firewall_once(
+                1,
+                &snapshot,
+                &udp_config,
+                Some(&mut udp_nat),
+                &tcp_config,
+                Some(&mut tcp_nat),
+                &firewall_config,
+                Some(&mut firewall),
+                MonotonicMillis(0),
+                &mut NoTrace,
+            )
+            .unwrap();
+            if rules.len() == 2 {
+                assert_tx(&mut io, LAN, (REMOTE2, 9_000), (HOST, PORT));
+                assert_eq!(udp_nat.counters().inbound_translated, 1);
+                assert_eq!(firewall.counters().allowed_new, 1);
+            } else {
+                assert_drop(&mut io, DropReason::FirewallDefaultDenied, &inbound);
+                assert_eq!(udp_nat.counters().inbound_translated, 0);
+                assert_eq!(firewall.counters().allowed_new, 0);
+            }
+        }
+    }
+}
