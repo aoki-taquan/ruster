@@ -224,6 +224,7 @@ FEが作る状態（読むだけ）: 分類ごとの受け渡し数と捨てた�
 | MACの表と、ブリッジごとの数 | `ruster-bridge`の状態 |
 | SRv6のSIDごとの数 | `ruster-fib`の状態 |
 | 各表の使用量と容量 | `ruster-fe`の状態 |
+| 捨てた理由ごとのパケットの数、firewallの数 | `ruster-fe`の状態（`counters/counter`）。グループと名前で引く一つの数で、`ruster show`には「グループ 名前 数」の行で出る |
 
 ## 通知
 

@@ -239,6 +239,10 @@ pub const EVPN_FLOOD: u64 = 60325;
 pub const EVPN_NEIGHBOR: u64 = 60330;
 pub const EVPN_NEIGHBOR_MAC: u64 = 60331;
 pub const EVPN_NEIGHBOR_ROUTER: u64 = 60332;
+/// `ruster-fe` (state, config false): the FE's counts, by group and name: packets
+/// dropped by reason, the firewall's counts. Only the FE writes them.
+pub const COUNTER: u64 = 60340;
+pub const COUNTER_VALUE: u64 = 60341;
 
 /// Notification: the FE has a packet for a next hop that is not in the neighbor table.
 pub const RESOLVE_REQUEST: u64 = 60050;
@@ -469,6 +473,8 @@ pub const ALL: &[(&str, u64)] = &[
     ("/ruster-evpn:evpn/neighbor", EVPN_NEIGHBOR),
     ("/ruster-evpn:evpn/neighbor/mac", EVPN_NEIGHBOR_MAC),
     ("/ruster-evpn:evpn/neighbor/router", EVPN_NEIGHBOR_ROUTER),
+    ("/ruster-fe:counters/counter", COUNTER),
+    ("/ruster-fe:counters/counter/value", COUNTER_VALUE),
     ("/ruster-neighbor:resolve-request", RESOLVE_REQUEST),
     (
         "/ruster-neighbor:resolve-request/interface",

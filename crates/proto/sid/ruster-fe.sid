@@ -823,6 +823,18 @@
       },
       {
         "namespace": "data",
+        "identifier": "/ruster-fe:counters/counter",
+        "sid": 60340,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
+        "identifier": "/ruster-fe:counters/counter/value",
+        "sid": 60341,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
         "identifier": "/ruster-fib:fib/vrf/route/srv6-local/behavior",
         "sid": 60290,
         "status": "unstable"
