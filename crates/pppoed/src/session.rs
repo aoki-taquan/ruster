@@ -506,6 +506,18 @@ impl Session {
         }
     }
 
+    /// Ends the session for good (its settings changed or went away): a PADT to the
+    /// AC if there is a session, so that the AC does not keep it (an AC that allows
+    /// one session to an account would refuse the next). Nothing waits for an
+    /// answer.
+    pub fn stop(&mut self, out: &mut Output) {
+        let mut frames = Vec::new();
+        self.discovery.terminate(&mut frames);
+        push(out, FrameKind::Discovery, frames);
+        self.phase = Phase::Dead;
+        self.restart_at = None;
+    }
+
     /// The session is gone below LCP (a PADT from the AC, or no echo). With
     /// `padt`, tell the AC.
     fn lower_down(&mut self, now: u64, padt: bool, out: &mut Output) {

@@ -421,6 +421,11 @@ impl<N: Negotiation> Fsm<N> {
             return;
         };
         let reject = packet.code == code::CONFIGURE_REJECT;
+        // One that rejects nothing changes nothing: answering it with the same
+        // request would go on for ever with a peer that keeps sending it.
+        if reject && options.is_empty() {
+            return;
+        }
         if reject {
             let sent = ppp::options(&self.request).unwrap_or_default();
             if !options.iter().all(|o| sent.contains(o)) {

@@ -249,6 +249,24 @@ fn expected_up(ipv6_local: Option<[u8; 8]>) -> SessionUp {
     }
 }
 
+/// A session whose settings changed or went away tells the AC, so that the AC
+/// does not keep it.
+#[test]
+fn a_session_that_is_stopped_sends_a_padt() {
+    let mut s = Session::new(settings(b"secret"), 2);
+    let mut ac = Ac::new(AcAuth::Chap);
+    start(&mut s, &mut ac, 0);
+    let mut out = Output::default();
+    s.stop(&mut out);
+    let padt = discovery::frame(AC, HOST, pado::PADT, SESSION, &[]);
+    assert_eq!(out.frames, [(FrameKind::Discovery, padt)]);
+    // One that never came up has nobody to tell.
+    let mut s = Session::new(settings(b"secret"), 2);
+    let mut out = Output::default();
+    s.stop(&mut out);
+    assert!(out.frames.is_empty());
+}
+
 #[test]
 fn chap_session_comes_up_with_every_value() {
     let mut s = Session::new(settings(b"secret"), 42);
