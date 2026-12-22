@@ -233,12 +233,14 @@ fn map_e_forwards(
     Vec<ruster_proto::table::NatMapping>,
     Vec<ruster_proto::table::NatMapping>,
 ) {
+    // Not the CE's own address, which the tunnel has: a forward to it is left out
+    // alone, where the rows are made, and the others stay.
     let router: Vec<Ipv4Addr> = interfaces
         .iter()
+        .filter(|i| i.name != entry.interface)
         .filter_map(|i| i.ipv4.map(|(address, _)| address))
         .collect();
-    // Checked when the configuration was taken; a forward to the address the CE
-    // got since makes none.
+    // Checked when the configuration was taken.
     let forwards = crate::file::nat_forwards("map-e", &entry.forward, &router).unwrap_or_default();
     crate::file::map_e_forwards(forwards, ports)
 }

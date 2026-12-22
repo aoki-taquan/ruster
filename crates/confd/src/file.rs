@@ -1487,7 +1487,10 @@ pub(crate) fn ports_text(ports: &NatPorts) -> String {
                 let first = (a << (16 - u32::from(offset))) | (u32::from(psid) << rest);
                 format!("{first}-{}", first + (1 << rest) - 1)
             };
-            format!("{}, {}, {}, ...", range(1), range(2), range(3))
+            // The blocks are numbered from 1 to 2^offset - 1.
+            let blocks: Vec<String> = (1..1u32 << offset).take(3).map(range).collect();
+            let more = if (1u32 << offset) > 4 { ", ..." } else { "" };
+            format!("{}{more}", blocks.join(", "))
         }
     }
 }

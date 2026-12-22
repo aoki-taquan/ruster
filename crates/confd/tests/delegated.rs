@@ -246,7 +246,10 @@ fn a_map_e_ce_forwards_the_ports_that_are_its_own() {
     let forward = |port: u16| {
         format!("\n[[map-e.forward]]\nprotocol = \"tcp\"\nport = {port}\nto = \"192.168.0.10\"\n")
     };
-    let text = format!("{MAP_E}{}{}", forward(443), forward(2256));
+    // The last one is to the address the CE will get: it alone will not work
+    // (it is left out where the rows are made), and the others stay.
+    let to_the_ce = forward(2257).replace("192.168.0.10", "192.0.2.18");
+    let text = format!("{MAP_E}{}{}{to_the_ce}", forward(443), forward(2256));
     let mut confd = Confd::new(file::parse(&text).unwrap());
     let (a, b) = UnixStream::pair().unwrap();
     confd.attach_source("dhcp6-wan", a).unwrap();
@@ -262,14 +265,15 @@ fn a_map_e_ce_forwards_the_ports_that_are_its_own() {
         source.poll();
     }
     // PSID 0x34 of 8 bits after 6: 1232-1235, 2256-2259, ...
+    let mapping = |to: &str, port| ruster_proto::table::NatMapping {
+        protocol: ruster_proto::table::Protocol::Tcp,
+        internal: to.parse().unwrap(),
+        internal_port: port,
+        external_port: port,
+    };
     assert_eq!(
         confd.with_values().nat_forwards,
-        [ruster_proto::table::NatMapping {
-            protocol: ruster_proto::table::Protocol::Tcp,
-            internal: "192.168.0.10".parse().unwrap(),
-            internal_port: 2256,
-            external_port: 2256,
-        }]
+        [mapping("192.168.0.10", 2256), mapping("192.0.2.18", 2257)]
     );
     for _ in 0..50 {
         confd.step(70_000);
