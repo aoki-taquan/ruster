@@ -345,8 +345,14 @@ impl Neighd {
         match self.local.store().get(&Key::Interface {
             name: interface.to_owned(),
         }) {
+            // A tunnel or a PPPoE session is no Ethernet link: nothing is resolved,
+            // probed or announced on it.
             Some(Value::Interface {
-                enabled: true, mac, ..
+                enabled: true,
+                mac,
+                tunnel: None,
+                pppoe: None,
+                ..
             }) => Some(*mac),
             _ => None,
         }
