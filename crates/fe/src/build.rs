@@ -252,6 +252,7 @@ impl Routes {
                 Key::Address { .. }
                 | Key::Neighbor { .. }
                 | Key::Nat { .. }
+                | Key::NatMapping { .. }
                 | Key::FirewallPolicy { .. }
                 | Key::IcmpErrors { .. }
                 | Key::FirewallRule { .. }
@@ -1615,6 +1616,12 @@ pub(crate) fn build(
                     return Err(format!("nat in {vrf}: only the default VRF has NAT"));
                 }
                 nat_entry = Some(nat);
+            }
+            // Not built yet: refused, so that a writer does not take it for done.
+            (Key::NatMapping { vrf, index }, Value::NatMapping(_)) => {
+                return Err(format!(
+                    "nat mapping {index} in {vrf}: static mappings are not supported yet"
+                ));
             }
             (
                 Key::IcmpErrors { vrf },

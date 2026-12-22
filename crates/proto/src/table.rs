@@ -83,6 +83,11 @@ pub enum Key {
         vrf: String,
         id: u32,
     },
+    /// One static mapping (port forwarding) of the NAT of a VRF.
+    NatMapping {
+        vrf: String,
+        index: u32,
+    },
     /// One class of traffic to the router or to the control side (`ruster-punt`,
     /// one table for the whole FE).
     Punt {
@@ -218,6 +223,7 @@ pub enum Value {
         outside: Vec<String>,
     },
     FirewallRule(FirewallRule),
+    NatMapping(NatMapping),
     Punt(PuntClass),
     /// A PPPoE session: its ID, the access concentrator's MAC address and the most
     /// the peer takes in one PPP frame; valid for `lifetime` seconds from when it
@@ -593,6 +599,20 @@ pub enum FirewallAction {
     Drop,
 }
 
+/// One static mapping of a NAT (`ietf-nat` `mapping-entry` of `type` `static`):
+/// `external_port` of the NAT's external address, for `protocol`, always belongs
+/// to `internal`:`internal_port`. The entry's `type` and `external-src-address`
+/// are left out of the message: only static entries are written, and the external
+/// address is the NAT's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NatMapping {
+    /// [`Protocol::Tcp`] or [`Protocol::Udp`].
+    pub protocol: Protocol,
+    pub internal: std::net::Ipv4Addr,
+    pub internal_port: u16,
+    pub external_port: u16,
+}
+
 /// One forward rule (`ietf-access-control-list` matches, stateful by `ruster-firewall`).
 /// A VRF with any rule drops what no rule accepts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -829,6 +849,7 @@ impl Key {
             Self::FirewallPolicy { .. } => sid::FIREWALL_POLICY,
             Self::IcmpErrors { .. } => sid::ICMP_ERRORS,
             Self::FirewallRule { .. } => sid::FIREWALL_RULE,
+            Self::NatMapping { .. } => sid::NAT_MAPPING,
             Self::Punt { .. } => sid::PUNT,
             Self::SourcePppoe { .. } => sid::SOURCE_PPPOE,
             Self::SourceIpv4 { .. } => sid::SOURCE_IPV4,
@@ -914,7 +935,8 @@ impl Change {
             Key::Nat { vrf }
             | Key::FirewallPolicy { vrf }
             | Key::IcmpErrors { vrf }
-            | Key::FirewallRule { vrf, .. } => name(vrf)?,
+            | Key::FirewallRule { vrf, .. }
+            | Key::NatMapping { vrf, .. } => name(vrf)?,
             Key::Address { interface, .. } | Key::Neighbor { interface, .. } => name(interface)?,
             Key::Punt { class } => name(class)?,
             Key::SourcePppoe { source }
@@ -986,6 +1008,7 @@ impl Change {
                         | (Key::FirewallPolicy { .. }, Value::FirewallPolicy { .. })
                         | (Key::IcmpErrors { .. }, Value::IcmpErrors { .. })
                         | (Key::FirewallRule { .. }, Value::FirewallRule(_))
+                        | (Key::NatMapping { .. }, Value::NatMapping(_))
                         | (Key::Punt { .. }, Value::Punt(_))
                         | (Key::SourcePppoe { .. }, Value::SourcePppoe { .. })
                         | (Key::SourceIpv4 { .. }, Value::SourceIpv4 { .. })
@@ -1176,6 +1199,22 @@ impl Change {
                             if first > last {
                                 return Err(ModelError::Invalid("firewall port range"));
                             }
+                        }
+                    }
+                    Value::NatMapping(mapping) => {
+                        if !matches!(mapping.protocol, Protocol::Tcp | Protocol::Udp) {
+                            return Err(ModelError::Invalid("NAT mapping protocol"));
+                        }
+                        if mapping.internal_port == 0 || mapping.external_port == 0 {
+                            return Err(ModelError::Invalid("NAT mapping port"));
+                        }
+                        let internal = mapping.internal;
+                        if internal.is_unspecified()
+                            || internal.is_loopback()
+                            || internal.is_multicast()
+                            || internal.is_broadcast()
+                        {
+                            return Err(ModelError::Invalid("NAT mapping internal address"));
                         }
                     }
                     Value::Punt(class) => validate_punt(class)?,
@@ -1554,6 +1593,12 @@ pub fn encode_key(key: &Key, e: &mut Encoder<'_>) {
                 .text(vrf)
                 .u64(u64::from(*id));
         }
+        Key::NatMapping { vrf, index } => {
+            e.array(3)
+                .u64(sid::NAT_MAPPING)
+                .text(vrf)
+                .u64(u64::from(*index));
+        }
     }
 }
 
@@ -1582,6 +1627,7 @@ pub fn decode_key(d: &mut Decoder<'_>) -> Result<Key, ModelError> {
         | sid::ROUTE
         | sid::NEIGHBOR
         | sid::FIREWALL_RULE
+        | sid::NAT_MAPPING
         | sid::BRIDGE_MAC
         | sid::BRIDGE_LEARNED
         | sid::EVPN_MAC
@@ -1654,6 +1700,10 @@ pub fn decode_key(d: &mut Decoder<'_>) -> Result<Key, ModelError> {
         sid::FIREWALL_RULE => Key::FirewallRule {
             vrf: first,
             id: u32::try_from(d.u64()?).map_err(|_| ModelError::Invalid("rule id"))?,
+        },
+        sid::NAT_MAPPING => Key::NatMapping {
+            vrf: first,
+            index: u32::try_from(d.u64()?).map_err(|_| ModelError::Invalid("mapping index"))?,
         },
         sid::ADDRESS => Key::Address {
             interface: first,
@@ -2061,6 +2111,24 @@ fn encode_value(value: &Value, e: &mut Encoder<'_>) {
                 .u64(sid::ETHERIP_REMOTE - sid::ETHERIP)
                 .text(&remote.to_string());
         }
+        Value::NatMapping(mapping) => {
+            let d = |member: u64| member - sid::NAT_MAPPING;
+            e.map(4)
+                .u64(d(sid::NAT_MAPPING_PROTOCOL))
+                // `transport-protocol` is the IP protocol number.
+                .u64(if mapping.protocol == Protocol::Tcp {
+                    6
+                } else {
+                    17
+                })
+                .u64(d(sid::NAT_MAPPING_INTERNAL_ADDRESS))
+                // `internal-src-address` is a prefix.
+                .text(&format!("{}/32", mapping.internal))
+                .u64(d(sid::NAT_MAPPING_INTERNAL_PORT))
+                .u64(u64::from(mapping.internal_port))
+                .u64(d(sid::NAT_MAPPING_EXTERNAL_PORT))
+                .u64(u64::from(mapping.external_port));
+        }
         Value::FirewallRule(rule) => {
             let d = |member: u64| member - sid::FIREWALL_RULE;
             let members = 8 + u64::from(rule.ingress.is_some()) + u64::from(rule.egress.is_some());
@@ -2106,6 +2174,7 @@ fn decode_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelError> {
             | sid::FIREWALL_POLICY
             | sid::ICMP_ERRORS
             | sid::FIREWALL_RULE
+            | sid::NAT_MAPPING
             | sid::PUNT
             | sid::SOURCE_PPPOE
             | sid::SOURCE_IPV4
@@ -3088,6 +3157,30 @@ fn decode_policy_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelEr
             ipv6_burst: number(sid::ICMP_ERRORS_IPV6_BURST, "ipv6-burst")?,
             ipv6_interval_ms: number(sid::ICMP_ERRORS_IPV6_INTERVAL, "ipv6-interval")?,
         }
+    } else if table == sid::NAT_MAPPING {
+        let internal = match parse_prefix(
+            &text(sid::NAT_MAPPING_INTERNAL_ADDRESS, "internal-src-address")?
+                .ok_or(ModelError::Missing("internal-src-address"))?,
+        )? {
+            (IpAddr::V4(address), 32) => address,
+            _ => return Err(ModelError::Invalid("internal-src-address")),
+        };
+        let mut number = |member: u64, what: &'static str| match got.remove(&member) {
+            Some(Member::Uint(n)) => u16::try_from(n).map_err(|_| ModelError::Invalid(what)),
+            Some(_) => Err(ModelError::Invalid(what)),
+            None => Err(ModelError::Missing(what)),
+        };
+        let protocol = match number(sid::NAT_MAPPING_PROTOCOL, "transport-protocol")? {
+            6 => Protocol::Tcp,
+            17 => Protocol::Udp,
+            _ => return Err(ModelError::Invalid("transport-protocol")),
+        };
+        Value::NatMapping(NatMapping {
+            protocol,
+            internal,
+            internal_port: number(sid::NAT_MAPPING_INTERNAL_PORT, "internal-src-port")?,
+            external_port: number(sid::NAT_MAPPING_EXTERNAL_PORT, "external-src-port")?,
+        })
     } else if table == sid::FIREWALL_POLICY {
         let filtering = match text(sid::FIREWALL_POLICY_FILTERING, "filtering-type")? {
             Some(name) => {

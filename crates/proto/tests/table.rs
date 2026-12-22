@@ -2039,3 +2039,50 @@ fn srv6_evpn_interfaces_round_trip_and_are_checked() {
         assert!(bad.validate().is_err(), "{bad:?}");
     }
 }
+
+/// A static NAT mapping (`ietf-nat` `mapping-entry`): the bytes on the wire, the way
+/// back, and the entries that are refused.
+#[test]
+fn a_static_nat_mapping_round_trips_and_bad_ones_are_refused() {
+    use ruster_proto::table::{NatMapping, Protocol};
+    let mapping = |protocol, internal: [u8; 4], internal_port, external_port| {
+        Change::set(
+            Key::NatMapping {
+                vrf: DEFAULT_VRF.into(),
+                index: 2,
+            },
+            Value::NatMapping(NatMapping {
+                protocol,
+                internal: internal.into(),
+                internal_port,
+                external_port,
+            }),
+        )
+    };
+    let https = mapping(Protocol::Tcp, [10, 0, 0, 9], 8_443, 443);
+    assert_eq!(round_trip(&https), https);
+    let dns = mapping(Protocol::Udp, [10, 0, 0, 9], 53, 53);
+    assert_eq!(round_trip(&dns), dns);
+
+    let mut out = Vec::new();
+    dns.encode(&mut Encoder::new(&mut out)).unwrap();
+    // {[60163, "default", 2]: {1: 17, 2: "10.0.0.9/32", 3: 53, 4: 53}}
+    let mut expected = vec![0xa1, 0x83, 0x19, 0xeb, 0x03, 0x67];
+    expected.extend_from_slice(b"default");
+    expected.extend_from_slice(&[0x02, 0xa4, 0x01, 0x11, 0x02, 0x6b]);
+    expected.extend_from_slice(b"10.0.0.9/32");
+    expected.extend_from_slice(&[0x03, 0x18, 53, 0x04, 0x18, 53]);
+    assert_eq!(out, expected);
+
+    for bad in [
+        mapping(Protocol::Icmp, [10, 0, 0, 9], 53, 53),
+        mapping(Protocol::Udp, [10, 0, 0, 9], 0, 53),
+        mapping(Protocol::Udp, [10, 0, 0, 9], 53, 0),
+        mapping(Protocol::Udp, [0, 0, 0, 0], 53, 53),
+        mapping(Protocol::Udp, [224, 0, 0, 1], 53, 53),
+        mapping(Protocol::Udp, [255, 255, 255, 255], 53, 53),
+        mapping(Protocol::Udp, [127, 0, 0, 1], 53, 53),
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+}
