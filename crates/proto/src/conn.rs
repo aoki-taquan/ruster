@@ -26,7 +26,12 @@
 //!   says why.
 //!
 //! Deviations: a Release (section 5.5) is ignored instead of draining the connection,
-//! and the Block-Wise-Transfer CSM option is not offered.
+//! and the Block-Wise-Transfer CSM option is not offered. A peer that sends no
+//! Max-Message-Size is taken to accept [`DEFAULT_LIMIT`], not the 1152 bytes of
+//! section 5.3.1 (both ends are ruster's own processes on a Unix socket). The first
+//! message is not checked to be a CSM (section 5.3). A signaling code this does not
+//! know (7.xx) is handed to the caller like a request, which answers it as one it
+//! does not know, instead of being ignored (section 5.1).
 
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};

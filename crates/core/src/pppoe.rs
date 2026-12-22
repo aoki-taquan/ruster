@@ -1,7 +1,7 @@
 //! PPPoE sessions (RFC 2516): an interface whose IPv4 and IPv6 packets travel in
 //! one PPPoE session on a parent interface (a port or a VLAN sub-interface).
 //! Establishing the session (Discovery, LCP, authentication, IPCP and IPv6CP) is
-//! the job of a daemon outside ruster; core only puts packets into the session
+//! the job of `ruster-pppoed`; core only puts packets into the session
 //! and takes them out.
 //!
 //! # Standards
