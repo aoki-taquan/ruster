@@ -9,6 +9,11 @@
 //! needs new storage, and then the old one is not given back: a range is resized by
 //! hand, rarely.
 //!
+//! The tables' static mappings (port forwarding, core's `nat44_static`) are put
+//! into the UDP and TCP runtimes with every change. When a mapping holds a port
+//! that is now forwarded, that protocol's mappings are flushed first, and a line
+//! in the log says so.
+//!
 //! # Standards
 //!
 //! - RFC 4787 (UDP), RFC 5382 (TCP) and RFC 5508 (ICMP queries and errors), as
@@ -26,7 +31,7 @@
 //! Deviations:
 //!
 //! - UDP and TCP to the public address on a port outside the pool are the router's
-//!   own and are not translated. The pool must therefore not overlap the ports the
+//!   own and are not translated, unless a static mapping forwards the port. The pool must therefore not overlap the ports the
 //!   router's kernel picks for its own connections, or their replies are taken for
 //!   NAT's.
 //! - The per-host limits are off unless the tables set them: then one inside host
