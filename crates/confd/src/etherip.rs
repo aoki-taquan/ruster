@@ -6,7 +6,7 @@
 //! router's addresses to one remote end. It is only a bridge member, so it has no
 //! address of its own; its MTU leaves room for the outer headers on the largest
 //! link the outer packets can leave through (an enabled port or VLAN of the
-//! default VRF, at most 1500).
+//! default VRF).
 //!
 //! # Standards
 //!

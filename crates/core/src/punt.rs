@@ -26,6 +26,9 @@
 //!   DSAP and SSAP 0xFE, to AllL1ISs 01-80-C2-00-00-14 or AllL2ISs
 //!   01-80-C2-00-00-15; on a point-to-point circuit to AllISs 09-00-2B-00-00-05
 //!   (ISO 9542).
+//!   A PDU of more than 1500 bytes (a hello padded to a larger MTU) has Ethernet
+//!   type 0x8870, registered with the IEEE for long LLC frames, where the length
+//!   would be.
 //! - RFC 2328 appendix A.1 and RFC 5340 appendix A.1: OSPF is IP protocol 89, to
 //!   AllSPFRouters (224.0.0.5, ff02::5) and AllDRouters (224.0.0.6, ff02::6).
 //!
@@ -48,6 +51,9 @@ const IPV4: [u8; 2] = [0x08, 0x00];
 const IPV6: [u8; 2] = [0x86, 0xdd];
 /// An Ethernet type field below this is an IEEE 802.3 length: an LLC frame follows.
 const LENGTH_LIMIT: u16 = 0x0600;
+/// The Ethernet type of an LLC frame too long for a length field (more than 1500
+/// bytes): the LLC header follows it as it does a length.
+const LONG_LLC: u16 = 0x8870;
 /// The LLC service access point of ISO network layer protocols (IS-IS).
 const ISO_NETWORK_SAP: u8 = 0xfe;
 /// The destinations of IS-IS PDUs: AllL1ISs, AllL2ISs and AllISs.
@@ -96,7 +102,8 @@ pub fn select(frame: &[u8], ingress: IfId, matches: &[PuntFrameMatch]) -> Option
             .find(|m| m.ingress.is_none_or(|id| id == ingress) && kind(m.kind))
             .map(|m| m.class)
     };
-    if u16::from_be_bytes([ethertype[0], ethertype[1]]) < LENGTH_LIMIT {
+    let field = u16::from_be_bytes([ethertype[0], ethertype[1]]);
+    if field < LENGTH_LIMIT || field == LONG_LLC {
         let to_isis = ISIS_DESTINATIONS.iter().any(|d| frame[..6] == d[..]);
         let sap = frame.get(ETHERNET..ETHERNET + 2)?;
         return (to_isis && sap == [ISO_NETWORK_SAP; 2])
@@ -364,6 +371,11 @@ mod tests {
             select(&isis_hello(ISIS_DESTINATIONS[0]), IfId(2), &all),
             None
         );
+        // A hello padded to a link's MTU above 1500: the type of a long LLC frame.
+        let mut long = isis_hello(ISIS_DESTINATIONS[0]);
+        long[12..14].copy_from_slice(&LONG_LLC.to_be_bytes());
+        long.resize(9014, 0);
+        assert_eq!(select(&long, IfId(1), &all), Some(13));
         let mut other_sap = isis_hello(ISIS_DESTINATIONS[0]);
         other_sap[14] = 0x42;
         assert_eq!(select(&other_sap, IfId(1), &all), None, "STP's LLC");
