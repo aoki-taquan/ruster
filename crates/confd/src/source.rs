@@ -254,6 +254,16 @@ fn unicast_v6(address: Ipv6Addr) -> bool {
         || address.is_unicast_link_local())
 }
 
+/// Of a source's DNS servers, those a resolver can be given: a link-local one needs
+/// an interface it is not told.
+pub(crate) fn usable_dns(servers: &[IpAddr]) -> Vec<IpAddr> {
+    servers
+        .iter()
+        .copied()
+        .filter(|a| !matches!(a, IpAddr::V6(a) if a.is_unicast_link_local()))
+        .collect()
+}
+
 /// confd's sources and the values they sent.
 #[derive(Default)]
 pub(crate) struct Sources {
@@ -333,21 +343,26 @@ impl Sources {
             let before = source.until.len();
             source.until.retain(|_, until| *until > now);
             changed |= source.until.len() != before;
-            let key = Key::SourceDns {
-                source: source.spec.name.clone(),
-            };
-            if let (Some(_), Some(Value::SourceDns { servers, .. })) =
-                (source.until.get(&key), source.server.store().get(&key))
-            {
-                if !servers.is_empty() && source.last_dns != *servers {
-                    source.last_dns.clone_from(servers);
-                }
-            }
+
             if let Some(next) = source.until.values().min() {
                 progress = progress.and(Progress {
                     busy: false,
                     wake_at: Some(*next),
                 });
+            }
+        }
+        // The servers each source last had. One that has none while another has
+        // some forgets its own: what is kept is what was in use when the last of
+        // them went, not what a source lost long before.
+        let live: Vec<Vec<IpAddr>> = self
+            .sources
+            .iter()
+            .map(|s| usable_dns(self.dns(&s.spec.name)))
+            .collect();
+        let any = live.iter().any(|servers| !servers.is_empty());
+        for (source, servers) in self.sources.iter_mut().zip(live) {
+            if !servers.is_empty() || any {
+                source.last_dns = servers;
             }
         }
         if let Some(waiting) = &mut self.waiting_since {

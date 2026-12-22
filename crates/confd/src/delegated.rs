@@ -100,11 +100,9 @@ pub(crate) fn with_delegated(base: &Config, sources: &Sources) -> Config {
     }
     if let Some(dns) = &base.dns {
         let found = |out: &mut Vec<IpAddr>, servers: &[IpAddr]| {
-            for server in servers {
-                // A link-local server needs an interface Unbound is not told.
-                let link_local = matches!(server, IpAddr::V6(a) if a.is_unicast_link_local());
-                if !link_local && !out.contains(server) {
-                    out.push(*server);
+            for server in crate::source::usable_dns(servers) {
+                if !out.contains(&server) {
+                    out.push(server);
                 }
             }
         };
