@@ -279,8 +279,7 @@ End.DT6（4.6）、End.DT4（4.7）、End.DT46（4.8）、End.DX6（4.4）、End
   （code 0、Routing Typeの位置。RFC 8200の4.4）にする。
 - SRHのflags、tag、TLV（HMACなど）は読まない（RFC 8754の4.3.1.1.1、TLVを処理する設定は無い）。
 - 外していること: HMAC（RFC 8754の2.1.2）と送信元（5.1）は確かめない。5.1はSR domainの端のaccess listで
-  守る形で、ノードで必ずすることではない。SIDへのフラグメントは組み立てずに捨てる。続けて扱うSIDの数だけ
-  Hop Limitを減らすのではなく、1回だけ減らす。
+  守る形で、ノードで必ずすることではない。SIDへのフラグメントは組み立てずに捨てる。
 
 ### H.Encaps（RFC 8986の5.1）
 
@@ -296,7 +295,7 @@ FEの中だけのインターフェースを一つ置き、その経路の出口
 - 包むと長くなる分（40、SRHがあれば8 + 16 × SRHのSIDの数）が出口のMTUに入らなければ、IPv4（DF=1）は
   Fragmentation Needed、IPv6はPacket Too Bigを内側の送信元へ返す。MTUは出口のMTUから長くなる分を引いた値。
   DF=0のIPv4は包む前に分割する。外側は分割しない。
-- 外していること: H.Encaps.L2は作らない。SRHにflags、tag、TLVは入れない。
+- 外していること: SRHにflags、tag、TLVは入れない。
 
 ## 6. IS-ISとOSPF（FRR）
 

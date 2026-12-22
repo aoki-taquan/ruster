@@ -256,6 +256,21 @@ fn end_moves_to_the_next_segment_and_routes_it() {
     assert_eq!(frame[54 + 3], 0, "Segments Left decremented");
 }
 
+/// What follows the IPv6 packet in the frame (padding) is not sent on.
+#[test]
+fn end_and_end_x_send_the_packet_without_what_follows_it() {
+    let tables = tables();
+    let inner = ipv6_packet(ip6("2001:db8:b::1"), ip6("2001:db8:a::10"), 64);
+    for sid in [END, END_X] {
+        let headers = srh(41, 1, 1, &["fc00:2::6", sid]);
+        let mut frame = outer(sid, 64, 41, &headers, &inner);
+        let len = frame.len();
+        frame.extend([0xee; 9]);
+        let (sent, _) = run(&tables, CORE, frame);
+        assert_eq!(sent.expect("sent").1.len(), len, "{sid}");
+    }
+}
+
 #[test]
 fn end_x_leaves_through_its_own_adjacency() {
     let tables = tables();
