@@ -278,7 +278,7 @@ fn a_socket_hands_out_only_its_own_module() {
 }
 
 #[test]
-fn connections_waiting_on_one_socket_do_not_keep_the_others_out() {
+fn connections_that_say_nothing_keep_no_process_out() {
     let mut rig = Rig::new();
     let mut held = Vec::new();
     for _ in 0..ruster_confd::part::MAX_UNNAMED {
@@ -286,12 +286,12 @@ fn connections_waiting_on_one_socket_do_not_keep_the_others_out() {
         rig.confd.attach_part(Module::Dns, a).unwrap();
         held.push(b);
     }
-    let (a, _b) = UnixStream::pair().unwrap();
-    assert!(rig.confd.attach_part(Module::Dns, a).is_err());
     assert_eq!(
         name_on(&mut rig, Module::Pppoe, "pppoe"),
         Some(Code::CHANGED)
     );
+    // Nor the socket's own process: the oldest that said nothing gives way.
+    assert_eq!(name_on(&mut rig, Module::Dns, "dns"), Some(Code::CHANGED));
 }
 
 #[test]

@@ -19,6 +19,12 @@
 //! A refused PUT is handled like a refusal from the FE, ribd or neighd: if it is for
 //! a new configuration from `ruster apply`, confd puts the configuration before back
 //! ([`crate::apply`]), which for the refusing process is the part it already holds.
+//! A part that stays refused (one put when the process connected, or after a source's
+//! values changed) is put again every [`crate::RESYNC_END_RETRY_MS`]: what it was
+//! refused for may have gone.
+//!
+//! A connection that has not named its module is dropped when
+//! [`MAX_UNNAMED`] newer ones wait on the same socket.
 //!
 //! A check is the candidate step of `docs/design/router-box.md`, "反映の流れ": the
 //! process works out what the part would change against what it holds now (its

@@ -38,7 +38,9 @@
 //! already disconnected when the file came is not waited for) is waited for too: it
 //! gets everything when it connects again, and its answer counts. After [`GIVE_UP_MS`]
 //! confd stops waiting, logs it, and keeps the configuration as a version, since it
-//! is the one in use. Only one change is applied at a time.
+//! is the one in use; the connections that still owe an answer are closed, so that
+//! the next change does not wait for them (such a process gets everything again when
+//! it is connected again). Only one change is applied at a time.
 //!
 //! # Confirming
 //!
@@ -87,6 +89,9 @@
 //!   is not seen here.
 //! - The FE, ribd and neighd do not take part in the candidate step: confd works out
 //!   their tables itself, and they check them only when they are sent.
+//! - A process that is away when the file comes is not waited for. If it refuses the
+//!   configuration when it is back, that is logged and sent again every
+//!   [`crate::RESYNC_END_RETRY_MS`]; confd does not go back by itself.
 //!
 //! # Standards
 //!
