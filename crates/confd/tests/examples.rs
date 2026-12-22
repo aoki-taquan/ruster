@@ -1,5 +1,6 @@
 //! The configurations in `examples/`: confd takes each, as written and in its lock
-//! form, and those with a LAN do not leave it open over IPv6.
+//! form, and those with a LAN do not leave it open over IPv6. It also takes the one
+//! the TOML blocks of `docs/config.md` make together.
 
 use std::path::Path;
 
@@ -40,4 +41,18 @@ fn examples_with_a_lan_have_firewall_rules() {
             assert!(!config.firewall.is_empty(), "{name}");
         }
     }
+}
+
+#[test]
+fn confd_takes_the_guides_blocks_together() {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/config.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    let blocks: Vec<_> = guide
+        .split("```toml\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert!(!blocks.is_empty());
+    let config = file::parse(&blocks.concat()).unwrap();
+    assert!(config.bgp.is_some() && !config.firewall.is_empty());
 }
