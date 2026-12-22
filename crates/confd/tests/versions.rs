@@ -323,6 +323,40 @@ fn a_wait_moved_ahead_of_a_version_that_was_not_written_stays_with_the_latest() 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A wait that cannot be removed (here: the directory cannot be written) is not
+/// met by the next version: it is removed before that version is written.
+#[test]
+fn a_wait_that_could_not_be_removed_goes_before_its_number_is_used() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = state_dir("waiting-leftover");
+    let inner = dir.join("versions");
+    let mut versions = Versions::open(&dir).unwrap();
+    let lock = file::candidate(TOML).unwrap().lock;
+    versions.commit("apply", &lock, Some(TOML)).unwrap();
+    let waiting = Waiting {
+        version: 2,
+        back_to: 1,
+        deadline: 4_000_000_000,
+        minutes: 5,
+    };
+    versions.set_waiting(Some(waiting)).unwrap();
+    let mode = |m| std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    if versions.set_waiting(None).is_ok() {
+        // Run as root: the directory can be written anyway.
+        mode(0o700);
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    assert_eq!(versions.waiting(), None);
+    assert!(inner.join("confirm.toml").exists());
+    mode(0o700);
+    assert_eq!(versions.commit("apply", &lock, Some(TOML)).unwrap(), 2);
+    assert!(!inner.join("confirm.toml").exists());
+    assert_eq!(Versions::open(&dir).unwrap().waiting(), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_directory_is_closed_to_others_and_temporary_files_go() {
     use std::os::unix::fs::PermissionsExt;

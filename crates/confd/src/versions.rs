@@ -18,7 +18,8 @@
 //! ```
 //!
 //! A `confirm.toml` for a version that is not the latest is from a crash between
-//! writing it and writing the version, and is removed at start-up.
+//! writing it and writing the version, and is removed at start-up. While it cannot
+//! be removed, the number it names is not given to a version.
 //!
 //! The directory is made with mode 0700 and the files with 0600, since the lock form
 //! can hold PPPoE passwords. Each file is written to a temporary file, synced, renamed
@@ -151,8 +152,18 @@ impl Versions {
             .mode(0o700)
             .create(&dir)
             .map_err(at)?;
-        // One made by hand, or by an earlier ruster, may be open to others.
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(at)?;
+        // One made by hand, or by an earlier ruster, may be open to others. One that
+        // cannot be changed (a file system mounted read-only) still starts confd.
+        let mode = fs::metadata(&dir).map_err(at)?.permissions().mode();
+        if mode & 0o777 != 0o700 {
+            if let Err(error) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+                eprintln!(
+                    "ruster-confd: {}: mode {:o}, and it cannot be made 0700: {error}",
+                    dir.display(),
+                    mode & 0o777
+                );
+            }
+        }
         let mut found = Vec::new();
         for entry in fs::read_dir(&dir).map_err(at)? {
             let entry = entry.map_err(at)?;
@@ -247,10 +258,17 @@ impl Versions {
                 && waiting.back_to < *latest
                 && self.get(waiting.back_to).is_some()
         }) {
-            return self.set_waiting(Some(Waiting {
+            let waiting = Waiting {
                 version: latest,
                 ..waiting
-            }));
+            };
+            // If it cannot be written back, the next start reads it the same way.
+            if let Err(error) = self.set_waiting(Some(waiting)) {
+                eprintln!("ruster-confd: {error}");
+                self.waiting = Some(waiting);
+                self.leftover = None;
+            }
+            return Ok(());
         }
         eprintln!(
             "ruster-confd: {}: version {} is not the latest, or version {} is not kept; \
@@ -289,10 +307,13 @@ impl Versions {
             },
         };
         let written = written.map_err(|e| format!("{WAITING}: {e}"));
-        if written.is_ok() {
-            self.leftover = None;
-        } else if waiting.is_none() {
-            self.leftover = self.leftover.or(self.waiting.map(|w| w.version));
+        match (&written, &waiting) {
+            (Ok(()), _) => self.leftover = None,
+            // The file may be the old one or, renamed and not synced, the new one.
+            (Err(_), Some(new)) => self.leftover = self.leftover.or(Some(new.version)),
+            (Err(_), None) => {
+                self.leftover = self.leftover.or(self.waiting.map(|w| w.version));
+            }
         }
         if written.is_ok() || waiting.is_none() {
             self.waiting = waiting;
@@ -315,11 +336,14 @@ impl Versions {
 
     /// Keeps a new version and returns its number. On an error nothing is kept.
     pub fn commit(&mut self, how: &str, lock: &str, toml: Option<&str>) -> Result<u64, String> {
-        let number = self.latest().map_or(1, |v| v.number + 1);
-        if self.leftover == Some(number) {
-            // A wait that could not be removed names this number.
-            self.set_waiting(self.waiting)
-                .map_err(|e| format!("{e}; version {number} would wait for it"))?;
+        let mut number = self.latest().map_or(1, |v| v.number + 1);
+        // A wait that could not be removed names this number: it is removed now, or
+        // else the number is left unused.
+        if self.leftover == Some(number) && self.waiting.is_none() {
+            if let Err(error) = self.set_waiting(None) {
+                eprintln!("ruster-confd: {error}; version {number} is left unused");
+                number += 1;
+            }
         }
         let version = Version {
             number,
