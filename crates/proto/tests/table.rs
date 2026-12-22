@@ -1375,6 +1375,17 @@ fn gateway_routes_round_trip_and_do_not_mix_with_interface_hops() {
         )
     };
     assert!(v6_route(vec![ip6("fe80::1")]).validate().is_err());
+    // An address of no host, and more gateways than a route takes.
+    for none in ["::", "::1", "ff02::1"] {
+        assert!(v6_route(vec![ip6(none)]).validate().is_err(), "{none}");
+    }
+    let many = |n: u16| {
+        (0..n)
+            .map(|i| ip6(&format!("2001:db8:ff::{:x}", i + 1)))
+            .collect()
+    };
+    assert!(v6_route(many(64)).validate().is_ok());
+    assert!(v6_route(many(65)).validate().is_err());
     for gateways in [vec![ip6("2001:db8::1")], vec![]] {
         let bad = Change::set(
             route(ip([203, 0, 113, 0]), 24),

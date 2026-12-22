@@ -160,6 +160,9 @@ fn the_owner_is_read_from_proc_net_tcp() {
     let peer: SocketAddr = "127.0.0.1:54435".parse().unwrap();
     assert_eq!(owner_in(table, peer, local), Some(999));
     assert_eq!(owner_in(table, local, peer), None);
+    // One being closed (state 06, TIME_WAIT) is nobody's.
+    let closing = table.replace("0100007F:0A3C 01 ", "0100007F:0A3C 06 ");
+    assert_eq!(owner_in(&closing, peer, local), None);
     // A real connection of this process.
     let mut fpm = Fpm::bind(0, Some(own_uid())).unwrap();
     let zebra = connect(&fpm);

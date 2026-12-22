@@ -62,7 +62,8 @@ pub(crate) fn sort(frame: &[u8]) -> FromTap {
             let mut address = [0_u8; 16];
             address.copy_from_slice(destination);
             match address {
-                [0xff, 0x02, ..] => FromTap::Link,
+                // Link-local scope, whatever the flags (ff12::/16 too).
+                [0xff, second, ..] if second & 0x0f == 2 => FromTap::Link,
                 [0xfe, second, ..] if second & 0xc0 == 0x80 => FromTap::Neighbor(address),
                 _ => FromTap::Routed,
             }
