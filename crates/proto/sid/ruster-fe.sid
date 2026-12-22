@@ -85,6 +85,18 @@
       },
       {
         "namespace": "data",
+        "identifier": "/ietf-interfaces:interfaces/interface/ruster-if-ip:tcp-mss/auto",
+        "sid": 60093,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
+        "identifier": "/ietf-interfaces:interfaces/interface/ruster-if-ip:tcp-mss/limit",
+        "sid": 60094,
+        "status": "unstable"
+      },
+      {
+        "namespace": "data",
         "identifier": "/ietf-interfaces:interfaces/interface/ietf-ip:ipv4/address",
         "sid": 60020,
         "status": "unstable"

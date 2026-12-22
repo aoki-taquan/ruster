@@ -46,6 +46,7 @@ impl Bench {
                     vlan: None,
                     tunnel: None,
                     pppoe: None,
+                    tcp_mss: Default::default(),
                 },
             )
         };

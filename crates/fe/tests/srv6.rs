@@ -36,6 +36,7 @@ fn iface(name: &str, mac: [u8; 6], vrf: &str) -> Change {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     )
 }

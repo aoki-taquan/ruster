@@ -32,6 +32,11 @@ pub const INTERFACE_TUNNEL_REMOTE: u64 = 60018;
 pub const INTERFACE_PPPOE_PARENT: u64 = 60090;
 pub const INTERFACE_PPPOE_SESSION: u64 = 60091;
 pub const INTERFACE_PPPOE_PEER: u64 = 60092;
+/// `ruster-if-ip` `tcp-mss`: the MSS of the TCP connections opened through the
+/// interface is lowered, to what the interface carries (`auto`, only as true) or to
+/// a number (`limit`, for IPv4; 20 less for IPv6). One of the two at most.
+pub const INTERFACE_TCP_MSS_AUTO: u64 = 60093;
+pub const INTERFACE_TCP_MSS_LIMIT: u64 = 60094;
 
 pub const ADDRESS: u64 = 60020;
 pub const ADDRESS_PREFIX_LENGTH: u64 = 60021;
@@ -286,6 +291,14 @@ pub const ALL: &[(&str, u64)] = &[
     (
         "/ietf-interfaces:interfaces/interface/ruster-if-pppoe:pppoe/peer-address",
         INTERFACE_PPPOE_PEER,
+    ),
+    (
+        "/ietf-interfaces:interfaces/interface/ruster-if-ip:tcp-mss/auto",
+        INTERFACE_TCP_MSS_AUTO,
+    ),
+    (
+        "/ietf-interfaces:interfaces/interface/ruster-if-ip:tcp-mss/limit",
+        INTERFACE_TCP_MSS_LIMIT,
     ),
     (
         "/ietf-interfaces:interfaces/interface/ietf-ip:ipv4/address",

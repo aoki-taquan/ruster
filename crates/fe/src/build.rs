@@ -17,7 +17,8 @@ use ruster_core::{
     FirewallRule, FirewallRuleId, IfId, Interface, Ipv4Address, Ipv4InIpv6Tunnel, Ipv4OriginPolicy,
     Ipv4Routes, Ipv6Fib, Ipv6Local, Ipv6Neighbor, Ipv6Route, Ipv6RouteTree, LocalIpv4Binding,
     MacAddress, Nat44StaticMapping, Nat44StaticMappings, Nat44StaticMappingsError, Neighbor,
-    PortSet, PppoeSession, Route, ValidatedForwardingOwner, VlanBinding, NAT44_STATIC_MAPPINGS_MAX,
+    PortSet, PppoeSession, Route, TcpMssClamp, TcpMssLimit, ValidatedForwardingOwner, VlanBinding,
+    NAT44_STATIC_MAPPINGS_MAX,
 };
 use ruster_proto::session::Store;
 use ruster_proto::sid;
@@ -53,6 +54,9 @@ pub(crate) struct Built {
     pub(crate) unreachable: Vec<(IfId, Ipv4Address)>,
     /// The PPPoE sessions on enabled interfaces.
     pub(crate) pppoe: Vec<PppoeSession>,
+    /// The enabled interfaces that lower the MSS of the TCP connections opened
+    /// through them.
+    pub(crate) tcp_mss: Vec<TcpMssClamp>,
     /// Each VRF's kernel interface, in the order of `vrfs`: the router's own
     /// packets come in through it ([`crate::kernel`]).
     pub(crate) kernel: Vec<IfId>,
@@ -913,6 +917,7 @@ pub(crate) fn build(
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: _,
             },
         ) = (key, value)
         {
@@ -1157,6 +1162,7 @@ pub(crate) fn build(
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: _,
             }) = store.get(&Key::Interface { name: name.clone() })
             else {
                 continue;
@@ -1275,6 +1281,7 @@ pub(crate) fn build(
                     vlan: None,
                     tunnel: None,
                     pppoe: None,
+                    tcp_mss: _,
                 }) => {
                     if ports.iter().any(|port| port == name) {
                         return Err(format!("bridge {name} has the name of a port"));
@@ -1832,6 +1839,27 @@ pub(crate) fn build(
         .map_err(|error| format!("srv6: {error:?}"))?;
     let punt =
         crate::punt_table::Classes::build(store, |name| active.get(name).map(|&(id, _)| id))?;
+    // The interfaces that lower the MSS of TCP, of those that are up.
+    let mut tcp_mss = Vec::new();
+    for (key, value) in store.table(sid::INTERFACE) {
+        let (
+            Key::Interface { name },
+            Value::Interface {
+                tcp_mss: wanted, ..
+            },
+        ) = (key, value)
+        else {
+            continue;
+        };
+        let limit = match wanted {
+            table::TcpMss::Off => continue,
+            table::TcpMss::Auto => TcpMssLimit::Auto,
+            table::TcpMss::Limit(limit) => TcpMssLimit::Fixed(*limit),
+        };
+        if let Some(&(interface, _)) = active.get(name.as_str()) {
+            tcp_mss.push(TcpMssClamp { interface, limit });
+        }
+    }
     let built = Built {
         srv6,
         bridges,
@@ -1847,6 +1875,7 @@ pub(crate) fn build(
         overlays,
         unreachable,
         pppoe,
+        tcp_mss,
         kernel,
         firewall,
         firewall_on,
@@ -2496,6 +2525,7 @@ mod tests {
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         )
     }

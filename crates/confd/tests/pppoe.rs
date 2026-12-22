@@ -196,6 +196,7 @@ fn the_session_interface_is_there_while_the_session_is_up() {
                 session: 4660,
                 peer: [2, 0, 0, 0, 0, 0xac],
             }),
+            tcp_mss: Default::default(),
         })
     );
     assert!(rig

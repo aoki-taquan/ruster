@@ -79,6 +79,7 @@ fn iface(name: &str, mac: [u8; 6]) -> Change {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     )
 }
@@ -794,6 +795,7 @@ fn an_interface_in_another_vrf_uses_that_vrf_s_routes_and_a_lookup_reaches_defau
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     let code = bench.patch(
@@ -1293,6 +1295,7 @@ fn ipv6_leaked_into_the_default_vrf_is_judged_by_its_firewall() {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     let address6 = |interface: &str, address: &str| {
@@ -1769,6 +1772,7 @@ fn a_route_to_a_tunnel_interface_sends_ipv4_inside_ipv6() {
                 remote: "2001:db8:ff::1".parse().unwrap(),
             }),
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(bench.patch(&mut config, &[tunnel]), Code::CHANGED);
@@ -1877,6 +1881,7 @@ fn a_route_to_a_pppoe_interface_sends_in_its_session() {
                 session: 0x1234,
                 peer: GATEWAY_MAC,
             }),
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(bench.patch(&mut config, &[ppp]), Code::CHANGED);
@@ -2495,6 +2500,7 @@ fn errors_and_fragments_the_router_makes_go_in_the_pppoe_session() {
                 session: 0x1234,
                 peer: GATEWAY_MAC,
             }),
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(
@@ -2582,6 +2588,7 @@ fn fragments_the_router_makes_go_into_the_tunnel() {
                 remote: "2001:db8:ff::1".parse().unwrap(),
             }),
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(bench.patch(&mut config, &[tunnel]), Code::CHANGED);
@@ -2635,6 +2642,7 @@ fn an_icmp_error_to_a_vlan_host_leaves_tagged() {
             }),
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(
@@ -2706,6 +2714,7 @@ fn a_tunnel_s_mtu_is_what_the_link_below_carries() {
                 remote: "2001:db8:ff::1".parse().unwrap(),
             }),
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(
@@ -2786,6 +2795,7 @@ fn a_tunnel_s_fragmented_packet_is_put_back_together() {
                 remote: "2001:db8:ff::1".parse().unwrap(),
             }),
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(bench.patch(&mut config, &[tunnel]), Code::CHANGED);
@@ -3590,6 +3600,7 @@ fn a_flood_to_the_router_in_one_vrf_leaves_another_vrf_s_limit() {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     let code = bench.patch(
@@ -3909,6 +3920,7 @@ fn a_flow_through_a_vlan_survives_adding_a_vlan_before_it() {
                 }),
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         )
     };
@@ -3987,6 +3999,7 @@ fn a_leaked_flow_goes_when_the_leak_is_removed() {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     // The default VRF's rules name no other VRF's interface: by red's addresses.
@@ -4821,6 +4834,7 @@ fn vlan(name: &str, parent: &str, vid: u16) -> Change {
             }),
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     )
 }
@@ -5756,4 +5770,175 @@ fn a_nat_mapping_left_from_before_a_resync_yields_to_the_ones_sent_now() {
         bench.patch(&mut config, &[second(1), second(3)]),
         Code::BAD_REQUEST
     );
+}
+
+/// An IPv4 packet with a TCP SYN that announces `mss`.
+fn tcp_syn(source: [u8; 4], destination: [u8; 4], mss: u16) -> Vec<u8> {
+    let mut p = vec![0_u8; 44];
+    p[0] = 0x45;
+    p[2..4].copy_from_slice(&44_u16.to_be_bytes());
+    p[6] = 0x40;
+    p[8] = 64;
+    p[9] = 6;
+    p[12..16].copy_from_slice(&source);
+    p[16..20].copy_from_slice(&destination);
+    let checksum = ipv4_header_checksum(&p[..20]);
+    p[10..12].copy_from_slice(&checksum.to_be_bytes());
+    p[20..22].copy_from_slice(&40_000_u16.to_be_bytes());
+    p[22..24].copy_from_slice(&443_u16.to_be_bytes());
+    p[32] = 0x60;
+    p[33] = 0x02;
+    p[40..42].copy_from_slice(&[2, 4]);
+    p[42..44].copy_from_slice(&mss.to_be_bytes());
+    let mut pseudo = Vec::new();
+    pseudo.extend_from_slice(&source);
+    pseudo.extend_from_slice(&destination);
+    pseudo.extend_from_slice(&[0, 6, 0, 24]);
+    pseudo.extend_from_slice(&p[20..]);
+    let checksum = ruster_core::internet_checksum(&pseudo);
+    p[36..38].copy_from_slice(&checksum.to_be_bytes());
+    p
+}
+
+/// The MSS of the TCP SYN in the IPv4 packet `ip`, whose TCP checksum must be right.
+fn mss_of(ip: &[u8]) -> u16 {
+    let mut pseudo = ip[12..20].to_vec();
+    pseudo.extend_from_slice(&[0, 6]);
+    pseudo.extend_from_slice(&u16::try_from(ip.len() - 20).unwrap().to_be_bytes());
+    pseudo.extend_from_slice(&ip[20..]);
+    assert_eq!(
+        ruster_core::internet_checksum(&pseudo),
+        0,
+        "the TCP checksum"
+    );
+    assert_eq!(ip[40..42], [2, 4]);
+    u16::from_be_bytes([ip[42], ip[43]])
+}
+
+/// An interface's `tcp-mss` lowers the MSS of the connections opened through it,
+/// and follows the interface row as it changes.
+#[test]
+fn an_interface_s_tcp_mss_lowers_the_mss_of_connections_through_it() {
+    use ruster_proto::table::TcpMss;
+    const HOST: [u8; 4] = [192, 0, 2, 10];
+    let mut bench = Bench::new();
+    let (mut config, mut routes) = configure(&mut bench);
+    let ppp = |enabled, tcp_mss| {
+        Change::set(
+            Key::Interface { name: "ppp".into() },
+            Value::Interface {
+                enabled,
+                mac: [2, 0, 0, 0, 0, 8],
+                mtu: 1492,
+                vrf: ruster_proto::table::DEFAULT_VRF.into(),
+                vlan: None,
+                tunnel: None,
+                pppoe: Some(ruster_proto::table::Pppoe {
+                    parent: "wan".into(),
+                    session: 0x1234,
+                    peer: GATEWAY_MAC,
+                }),
+                tcp_mss,
+            },
+        )
+    };
+    let code = bench.patch(&mut config, &[ppp(true, TcpMss::Auto)]);
+    assert_eq!(code, Code::CHANGED);
+    let to_ppp = Change::set(
+        Key::Route {
+            vrf: "default".into(),
+            prefix: Ipv4Addr::from(INTERNET).into(),
+            len: 32,
+        },
+        Value::Route(RouteAction::Forward(vec![NextHop {
+            interface: "ppp".into(),
+            address: None,
+        }])),
+    );
+    assert_eq!(bench.patch(&mut routes, &[to_ppp]), Code::CHANGED);
+    let sent = |bench: &mut Bench| {
+        let tx = through(bench, 0, from_lan(&tcp_syn(HOST, INTERNET, 1460))).expect("sent");
+        assert_eq!(&tx.bytes[12..14], &[0x88, 0x64]);
+        mss_of(&tx.bytes[22..])
+    };
+    // What the session carries (1492), less the IPv4 and TCP headers.
+    assert_eq!(sent(&mut bench), 1452);
+    for (tcp_mss, expected) in [
+        (TcpMss::Limit(1300), 1300),
+        (TcpMss::Off, 1460),
+        (TcpMss::Auto, 1452),
+    ] {
+        let code = bench.patch(&mut config, &[ppp(true, tcp_mss)]);
+        assert_eq!(code, Code::CHANGED);
+        assert_eq!(sent(&mut bench), expected);
+    }
+    // On the LAN port too, with a number: the lower of the two.
+    let lan = Change::set(
+        Key::Interface { name: "lan".into() },
+        Value::Interface {
+            enabled: true,
+            mac: LAN_MAC,
+            mtu: 1500,
+            vrf: ruster_proto::table::DEFAULT_VRF.into(),
+            vlan: None,
+            tunnel: None,
+            pppoe: None,
+            tcp_mss: TcpMss::Limit(1200),
+        },
+    );
+    assert_eq!(bench.patch(&mut config, &[lan]), Code::CHANGED);
+    assert_eq!(sent(&mut bench), 1200);
+}
+
+/// The second worker forwards plain packets itself, but a TCP SYN through an
+/// interface that lowers the MSS goes to the first worker, which lowers it.
+#[test]
+fn a_second_worker_hands_over_what_gets_its_mss_lowered() {
+    use ruster_proto::table::TcpMss;
+    const HOST: [u8; 4] = [192, 0, 2, 10];
+    let mut bench = Bench {
+        fe: Fe::with_workers(
+            SimIo::new(),
+            vec![SimIo::new()],
+            vec!["lan".into(), "wan".into()],
+        ),
+        now: 0,
+    };
+    let (mut config, _routes) = configure(&mut bench);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    let code = bench.patch(&mut neighbors, &[neighbor("wan", GATEWAY, GATEWAY_MAC)]);
+    assert_eq!(code, Code::CHANGED);
+    let wan = Change::set(
+        Key::Interface { name: "wan".into() },
+        Value::Interface {
+            enabled: true,
+            mac: WAN_MAC,
+            mtu: 1500,
+            vrf: ruster_proto::table::DEFAULT_VRF.into(),
+            vlan: None,
+            tunnel: None,
+            pppoe: None,
+            tcp_mss: TcpMss::Limit(1300),
+        },
+    );
+    assert_eq!(bench.patch(&mut config, &[wan]), Code::CHANGED);
+    let syn = from_lan(&tcp_syn(HOST, INTERNET, 1460));
+    bench.fe.worker_io_mut(1).unwrap().inject(IfId(0), syn);
+    let mut out = None;
+    for now in 1..4 {
+        bench.fe.step(now);
+        assert!(bench.fe.worker_io_mut(1).unwrap().pop_tx().is_none());
+        out = out.or(bench.fe.io_mut().pop_tx());
+    }
+    let tx = out.expect("sent by the first worker");
+    assert_eq!(tx.egress, IfId(1));
+    assert_eq!(mss_of(&tx.bytes[14..]), 1300);
+    // Anything else through the same interface stays with the second worker.
+    bench
+        .fe
+        .worker_io_mut(1)
+        .unwrap()
+        .inject(IfId(0), udp_from_host(INTERNET));
+    bench.fe.step(5);
+    assert!(bench.fe.worker_io_mut(1).unwrap().pop_tx().is_some());
 }
