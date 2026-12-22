@@ -705,7 +705,15 @@ impl Apply {
                         .iter()
                         .filter(|(_, c)| *c == Checked::NoAnswer)
                         .map(|(name, _)| format!("{name} did not answer the check in time"));
-                    let late: Vec<String> = late.collect();
+                    // What the FE said becomes of NAT's mappings goes with the answer.
+                    let nat = checks.iter().filter_map(|(_, c)| match c {
+                        Checked::Changes(text) => {
+                            Some(text.lines().filter(|l| l.starts_with("NAT")))
+                        }
+                        _ => None,
+                    });
+                    let nat = nat.flatten().map(str::to_owned);
+                    let late: Vec<String> = late.chain(nat).collect();
                     let to = (checking.conn, checking.token.as_slice());
                     self.start(confd, *config, keep, to, now_ms, prepare);
                     if let Some(pending) = &mut self.pending {

@@ -14,7 +14,8 @@
 //! 4. A section for the FE, neighd and ribd each: what it says to the tables the
 //!    file makes for it ([`crate::Confd::check_tables`]): "takes it", "no change"
 //!    when its tables stay as they are, the reason it would refuse them, or one of
-//!    the lines below.
+//!    the lines below. The FE also says which of NAT's mappings would end, and
+//!    why, with how many there are at most.
 //! 5. A section for each process that takes a part ([`crate::part`]): what it says
 //!    taking its part would change (`ruster-unbound`, `ruster-kea`, `ruster-frr` and `ruster-bird`
 //!    diff the files they write; `ruster-pppoed`, `ruster-dhcpc` and neighd's RA
@@ -23,7 +24,7 @@
 //!    time" (after 3 s, [`crate::apply::ANSWER_WAIT_MS`]). Processes that are not
 //!    connected are named only when the file has their module.
 //!
-//! Not shown: NAT sessions that would end, and what `--kernel` would change on the
+//! Not shown: what `--kernel` would change on the
 //! kernel side. A process cannot foresee everything either: the software a bridge
 //! drives may still refuse the file when it reads it.
 //! Firewall rules are numbered by place, so a rule added near the top shows each rule

@@ -642,6 +642,11 @@ impl ControlTask {
             }
             FromWorker::BridgeLearned(changes) => self.server.change_state(&changes),
             FromWorker::Counts(counts) => {
+                self.builder.nat_held = counts
+                    .iter()
+                    .filter(|(group, _, _)| *group == "nat")
+                    .map(|&(_, name, count)| (name, count))
+                    .collect();
                 let entries = counts
                     .into_iter()
                     .map(|(group, name, value)| {
@@ -696,6 +701,7 @@ impl ControlTask {
                     self.others_awaited += 1;
                 }
             }
+            self.builder.nat_in_use = nat;
             let version = (built, publication, nat);
             let sent = self.versions.send(ToWorker::Version(Box::new(version)));
             self.worker_gone |= sent.is_err();
@@ -849,12 +855,14 @@ impl Counts {
     /// The counts to send, when they changed and the last were sent long enough
     /// ago: the packets dropped by reason, summed over the workers, and what the
     /// FE itself dropped outside the forwarding (`fe`), only those above zero;
-    /// and every count of the firewall, while there is one.
+    /// every count of the firewall, while there is one; and what NAT holds, while
+    /// it is on.
     fn due(
         &mut self,
         now_ms: u64,
         fe: &FeCounters,
         firewall: Option<&firewall::Firewall>,
+        nat: Option<&nat::Nat>,
     ) -> Option<Vec<Count>> {
         if now_ms.saturating_sub(self.sent_ms) < COUNTS_EVERY_MS {
             return None;
@@ -905,6 +913,9 @@ impl Counts {
                     .into_iter()
                     .map(|(name, count)| ("firewall", name, count)),
             );
+        }
+        if let Some(held) = nat.and_then(nat::Nat::counts) {
+            counts.extend(held.into_iter().map(|(name, count)| ("nat", name, count)));
         }
         if counts == self.sent {
             return None;
@@ -1014,6 +1025,8 @@ where
             routes: None,
             generation: 0,
             names: Vec::new(),
+            nat_in_use: None,
+            nat_held: Vec::new(),
         };
         builder
             .check(&Store::default())
@@ -1467,7 +1480,8 @@ where
             let _ = self.to_control.send(FromWorker::Srv6Counters(counters));
         }
         let firewall = self.firewall.as_ref().filter(|f| f.has_rules());
-        if let Some(counts) = self.counts.due(now_ms, &self.counters, firewall) {
+        let nat = self.nat.as_ref();
+        if let Some(counts) = self.counts.due(now_ms, &self.counters, firewall, nat) {
             let _ = self.to_control.send(FromWorker::Counts(counts));
         }
         self.tell_learned(now_ms);
@@ -2825,6 +2839,11 @@ struct Builder {
     /// stay. Several changes checked in one step build on these, not on each other,
     /// since the worker takes only the last.
     names: Vec<String>,
+    /// The NAT of the tables last sent to the worker, and how many mappings the
+    /// worker last said it holds ([`nat::Nat::counts`]): for what a candidate
+    /// does to them.
+    nat_in_use: Option<nat::Publication>,
+    nat_held: Vec<(&'static str, u64)>,
 }
 
 /// The id of the interface `name` (a port or a VLAN sub-interface) in `names`.
@@ -2901,15 +2920,18 @@ impl Hook for Builder {
 
     /// Builds the tables for `next` as [`Builder::rebuild`] does and lets them go:
     /// what the worker uses, and what is kept for the next build, stay as they are.
-    /// Every route is read, whatever the change.
+    /// Every route is read, whatever the change. The answer says what becomes of
+    /// NAT's mappings ([`nat::Publication::fate`]).
     fn check_candidate(
         &mut self,
         next: &Store,
         _changed: &[(&Key, Option<&Value>)],
     ) -> Result<String, String> {
         let (built, _) = build::build(&self.ports, next, &self.names, None)?;
-        self.publications(&built, self.generation + 1)?;
-        Ok(String::new())
+        let (_, nat) = self.publications(&built, self.generation + 1)?;
+        Ok(self
+            .nat_in_use
+            .map_or_else(String::new, |now| now.fate(nat.as_ref(), &self.nat_held)))
     }
 
     fn committed(&mut self, _store: &Store) {}

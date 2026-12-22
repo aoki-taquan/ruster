@@ -6156,3 +6156,101 @@ fn the_router_s_own_traffic_is_as_large_as_its_largest_link_carries() {
     assert_eq!(tx.bytes.len(), 9014);
     assert_eq!(&tx.bytes[14..], &reply[..]);
 }
+
+/// What NAT holds is shown, and a candidate is answered with what becomes of it:
+/// nothing when the mappings stay, and why when they end.
+#[test]
+fn a_check_says_what_becomes_of_the_nat_s_mappings() {
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    bench.patch(
+        &mut neighbors,
+        &[
+            neighbor("wan", GATEWAY, GATEWAY_MAC),
+            neighbor("lan", [192, 0, 2, 10], HOST_MAC),
+        ],
+    );
+    let held = |bench: &mut Bench| -> std::collections::BTreeMap<String, u64> {
+        bench.now += 2_000;
+        bench.fe.step(bench.now);
+        shown_counts(bench)
+            .into_iter()
+            .filter(|((group, _), _)| group == "nat")
+            .map(|((_, name), count)| (name, count))
+            .collect()
+    };
+    let check = |bench: &mut Bench, config: &mut Client, changes: &[Change]| {
+        let token = config.check(changes).unwrap();
+        let events = bench.settle(&mut [config]).remove(0);
+        events
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Response {
+                    token: t,
+                    code,
+                    payload,
+                } if t == token => Some((code, String::from_utf8(payload).unwrap())),
+                _ => None,
+            })
+            .expect("answer")
+    };
+    assert!(held(&mut bench).is_empty(), "no NAT");
+    assert_eq!(
+        bench.patch(&mut config, &[nat(40_000, 40_009)]),
+        Code::CHANGED
+    );
+    assert!(through(&mut bench, 0, udp_from_host(INTERNET)).is_some());
+    let counts = held(&mut bench);
+    assert_eq!(counts.len(), 4, "{counts:?}");
+    assert_eq!(counts["udp-mappings"], 1, "{counts:?}");
+    assert_eq!(counts["tcp-mappings"], 0, "{counts:?}");
+
+    let udp = ruster_proto::table::Protocol::Udp;
+    let host = ([192, 0, 2, 10], 5000);
+    let ok = |text: &str| (Code::CONTENT, text.to_owned());
+    // The mappings stay: a firewall rule, a forwarded port outside the range.
+    assert_eq!(
+        check(&mut bench, &mut config, &[accept_udp_from_lan(10)]),
+        ok("")
+    );
+    let outside = nat_mapping(1, udp, host, 8080);
+    assert_eq!(check(&mut bench, &mut config, &[outside]), ok(""));
+    // They end: other ports, more ports. A forwarded port inside the range ends
+    // them when a mapping holds it.
+    for ports in [nat(40_010, 40_019), nat(40_000, 40_019)] {
+        assert_eq!(
+            check(&mut bench, &mut config, &[ports]),
+            ok(
+                "NAT: the UDP mappings end (at most 1): the port range changes\n\
+                NAT: the TCP mappings end (at most 0): the port range changes\n\
+                NAT: the ICMP mappings end (at most 0): the port range changes\n"
+            )
+        );
+    }
+    let inside = nat_mapping(1, udp, host, 40_003);
+    assert_eq!(
+        check(&mut bench, &mut config, &[inside]),
+        ok(
+            "NAT: the UDP mappings end (at most 1) if one of them holds port 40003, \
+            which is forwarded\n"
+        )
+    );
+    let off = Change::delete(Key::Nat {
+        vrf: "default".into(),
+    });
+    assert_eq!(
+        check(&mut bench, &mut config, &[off]),
+        ok("NAT is turned off: its mappings are not used any more \
+            (at most 1 UDP, 0 TCP, 0 ICMP)\n")
+    );
+
+    // The checks changed nothing; sent for real, the mapping ends as was said.
+    assert_eq!(held(&mut bench)["udp-mappings"], 1);
+    assert_eq!(
+        bench.patch(&mut config, &[nat(40_010, 40_019)]),
+        Code::CHANGED
+    );
+    through(&mut bench, 1, udp_reply_to_host());
+    assert_eq!(held(&mut bench)["udp-mappings"], 0);
+}
