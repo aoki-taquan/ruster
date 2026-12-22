@@ -107,6 +107,8 @@ fn ra_lock_prefixes_must_be_the_interface_s() {
     }
     let got = edit(&|ra| ra.prefix_from.push("dhcpc-wan".into())).unwrap_err();
     assert!(got.contains("prefix-from"), "{got}");
+    let got = edit(&|ra| ra.prefix_from = vec!["dhcpc-wan".into(); 2]).unwrap_err();
+    assert!(got.contains("twice"), "{got}");
 }
 
 #[test]

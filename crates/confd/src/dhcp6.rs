@@ -147,6 +147,10 @@ fn one(at: &str, entry: &Dhcp6, interfaces: &[InterfaceConfig]) -> Result<(Ipv6A
             return Err(format!("{at}: dns {text:?} must be a unicast IPv6 address"));
         }
     }
+    let addresses: Vec<Option<Ipv6Addr>> = entry.dns.iter().map(|t| t.parse().ok()).collect();
+    if (1..addresses.len()).any(|i| addresses[..i].contains(&addresses[i])) {
+        return Err(format!("{at}: dns gives an address twice"));
+    }
     if !(1..=PUNT_MAX).contains(&entry.punt_rate) || !(1..=PUNT_MAX).contains(&entry.punt_burst) {
         return Err(format!(
             "{at}: punt-rate and punt-burst must be 1 to {PUNT_MAX}"

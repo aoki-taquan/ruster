@@ -1234,7 +1234,11 @@ pub fn parse_dns_part_with(text: &str) -> Result<(Option<Dns>, Vec<std::net::IpA
         .iter()
         .map(|t| {
             t.parse()
-                .map_err(|_| format!("upstream-found {t:?} is not an address"))
+                .ok()
+                .filter(|a: &std::net::IpAddr| {
+                    !a.is_unspecified() && !a.is_multicast() && !a.is_loopback()
+                })
+                .ok_or_else(|| format!("upstream-found {t:?} is not a unicast address"))
         })
         .collect::<Result<_, _>>()?;
     match <[Dns; 1]>::try_from(part.dns) {

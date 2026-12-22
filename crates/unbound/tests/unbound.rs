@@ -161,6 +161,11 @@ fn the_servers_found_are_forwarded_to_after_those_given() {
     assert!(ruster_unbound::settings_with(Some(&own), &found[..1])
         .unwrap()
         .contains("forward-zone:\n    name: \".\"\n    forward-addr: 198.51.100.53\n"));
+    // An address of no host among those found is refused.
+    let bad = ruster_config::dns_part_with(Some(&dns()), &["ff02::1".parse().unwrap()]);
+    assert!(ruster_config::parse_dns_part_with(&bad)
+        .unwrap_err()
+        .contains("unicast"));
     // The part without servers found reads as before.
     assert_eq!(
         ruster_config::parse_dns_part_with(&dns_part(Some(&dns())))
