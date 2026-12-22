@@ -144,6 +144,8 @@ pub struct Config {
     pub icmp_errors: Option<(u32, u32, u32)>,
     /// The default VRF's NAPT.
     pub nat: Option<ruster_proto::table::Nat>,
+    /// The NAT's forwarded ports (`[[nat.forward]]`), in the order of the file.
+    pub nat_forwards: Vec<ruster_proto::table::NatMapping>,
     /// The DNS server for the LAN, checked; confd hands it to `ruster-unbound`.
     pub dns: Option<ruster_config::Dns>,
     /// The DHCP servers, one per interface, checked; confd hands them to `ruster-kea`.
@@ -744,6 +746,28 @@ impl Confd {
                 },
                 Value::Nat(nat.clone()),
             );
+            // A forward to the address NAT has now cannot work (the FE refuses
+            // it): left out while the outside has that address.
+            let public = nat.external.or_else(|| {
+                self.current
+                    .interfaces
+                    .iter()
+                    .find(|i| i.name == nat.outside)
+                    .and_then(|i| self.ipv4(i))
+                    .map(|(address, _)| address)
+            });
+            for (at, forward) in self.current.nat_forwards.iter().enumerate() {
+                if Some(forward.internal) == public {
+                    continue;
+                }
+                out.insert(
+                    Key::NatMapping {
+                        vrf: ruster_proto::table::DEFAULT_VRF.to_owned(),
+                        index: u32::try_from(at + 1).unwrap_or(u32::MAX),
+                    },
+                    Value::NatMapping(*forward),
+                );
+            }
         }
         // Each DHCP interface's requests to the server port go to ruster-kea: the
         // broadcasts before forwarding, and those to the router's address (renewals)
@@ -1309,6 +1333,7 @@ mod tests {
             firewall_outside: None,
             icmp_errors: None,
             nat: None,
+            nat_forwards: Vec::new(),
             dns: None,
             dhcp: Vec::new(),
             dhcp6: Vec::new(),
@@ -1381,6 +1406,7 @@ mod tests {
             firewall_outside: None,
             icmp_errors: None,
             nat: None,
+            nat_forwards: Vec::new(),
             dns: None,
             dhcp: Vec::new(),
             dhcp6: Vec::new(),

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # NAPT and the firewall on real Linux. The router translates the LAN to its WAN
 # address; its firewall lets ICMP and TCP from the LAN out (and their replies in),
-# and drops the rest, such as UDP.
+# and drops the rest, such as UDP. Two TCP ports and a UDP port of the WAN address
+# are forwarded to the LAN host; the firewall lets in one TCP port, the other from
+# one outside address only, and the UDP port.
 #
 #   lan (192.0.2.10) -- [r-lan | router | r-wan 198.51.100.1] -- wan (198.51.100.10)
 #
@@ -77,6 +79,47 @@ ipv4 = "198.51.100.1/24"
 inside = "r-lan"
 outside = "r-wan"
 ports = "20000-20999"
+
+[[nat.forward]]
+protocol = "tcp"
+port = 8443
+to = "192.0.2.10"
+to-port = 2223
+
+# The firewall lets only one outside address in to this one.
+[[nat.forward]]
+protocol = "tcp"
+port = 8444
+to = "192.0.2.10"
+to-port = 2222
+
+[[nat.forward]]
+protocol = "udp"
+port = 5353
+to = "192.0.2.10"
+
+# The forwarded ports, by the host's address and port.
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "r-wan"
+destination = "192.0.2.10/32"
+destination-ports = "2223"
+
+[[firewall]]
+action = "accept"
+protocol = "udp"
+ingress = "r-wan"
+destination = "192.0.2.10/32"
+destination-ports = "5353"
+
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "r-wan"
+source = "198.51.100.99/32"
+destination = "192.0.2.10/32"
+destination-ports = "2222"
 
 [[firewall]]
 action = "accept"
@@ -172,7 +215,7 @@ fi
 nsx "$lan" python3 -c '
 import socket
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("192.0.2.10", 2222)); s.listen(4); s.settimeout(15)
+s.bind(("192.0.2.10", 2222)); s.listen(4); s.settimeout(60)
 while True: s.accept()[0].close()
 ' >/dev/null 2>"$work/lan-server.log" &
 pids+=("$!")
@@ -204,5 +247,68 @@ done
 wait "$udp_server" || true
 [[ "$(cat "$work/udp.txt")" == none ]] || fail "UDP from the LAN passed the firewall"
 echo "ok: the firewall drops LAN UDP, which no rule accepts"
+
+# Port forwarding: the WAN host reaches the LAN host's port 2223 at the router's
+# port 8443, and the LAN host sees who it is.
+nsx "$lan" python3 -c '
+import socket
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("192.0.2.10", 2223)); s.listen(4); s.settimeout(15)
+while True:
+    c, peer = s.accept(); c.sendall(b"%s\n" % peer[0].encode()); c.close()
+' >/dev/null 2>"$work/forward-server.log" &
+pids+=("$!")
+listening "$lan" t 2223
+ask='
+import socket, sys
+s = socket.create_connection(("198.51.100.1", int(sys.argv[1])), timeout=3)
+print(s.recv(100).decode().strip())'
+seen=$(nsx "$wan" python3 -c "$ask" 8443) || fail "TCP to the forwarded port"
+[[ "$seen" == 198.51.100.10 ]] || fail "the LAN host saw $seen through the forwarded port"
+echo "ok: the WAN host reaches the LAN host through the forwarded TCP port"
+# The LAN host reaches it at the router's WAN address too (hairpin).
+seen=$(nsx "$lan" python3 -c "$ask" 8443) || fail "TCP from the LAN to the forwarded port"
+[[ "$seen" == 198.51.100.1 ]] || fail "the LAN host saw itself as $seen"
+echo "ok: the LAN reaches the forwarded port at the WAN address"
+# A forwarded port still needs the firewall's leave. Port 8444 is forwarded, and a
+# rule lets one outside address in: from it the connection opens, from the WAN
+# host's own address the SYN is dropped.
+nsx "$wan" ip addr add 198.51.100.99/24 dev h0
+try='
+import socket, sys
+try:
+    socket.create_connection(("198.51.100.1", 8444), timeout=2, source_address=(sys.argv[1], 0))
+    print("open")
+except socket.timeout:
+    print("dropped")
+except OSError:
+    print("refused")'
+seen=$(nsx "$wan" python3 -c "$try" 198.51.100.99)
+[[ "$seen" == open ]] || fail "TCP to the second forwarded port from the address a rule accepts: $seen"
+seen=$(nsx "$wan" python3 -c "$try" 198.51.100.10)
+[[ "$seen" == dropped ]] || fail "TCP to the second forwarded port from an address no rule accepts: $seen"
+echo "ok: the firewall still judges a forwarded port"
+
+nsx "$lan" python3 -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("192.0.2.10", 5353))
+s.settimeout(15)
+while True:
+    data, peer = s.recvfrom(100); s.sendto(peer[0].encode(), peer)
+' >/dev/null 2>"$work/forward-udp.log" &
+pids+=("$!")
+listening "$lan" u 5353
+seen=$(nsx "$wan" python3 -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+for _ in range(3):
+    s.sendto(b"x", ("198.51.100.1", 5353))
+    try:
+        data, peer = s.recvfrom(100); break
+    except socket.timeout:
+        pass
+print(data.decode(), peer[0], peer[1])') || fail "UDP to the forwarded port"
+[[ "$seen" == "198.51.100.10 198.51.100.1 5353" ]] || fail "UDP through the forwarded port: $seen"
+echo "ok: UDP to the forwarded port is answered from it"
 
 echo "PASS ($backend)"

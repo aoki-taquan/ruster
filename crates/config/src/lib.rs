@@ -173,6 +173,12 @@
 //!                              # (both also in [map-e]; setting or lowering one
 //!                              # drops every NAT flow)
 //!
+//! [[nat.forward]]              # optional, any number: a port of the outside's
+//! protocol = "tcp"             # address that always belongs to a LAN host (port
+//! port = 443                   # forwarding); "tcp" or "udp"
+//! to = "192.168.1.10"          # the host, and
+//! to-port = 8443               # optional: its port; `port` when left out
+//!
 //! [dns]                        # optional: the DNS server for the LAN (Unbound,
 //!                              # through ruster-unbound)
 //! upstream = ["192.0.2.53"]    # optional: the servers it forwards every query to;
@@ -403,6 +409,12 @@
 //! ports-per-host = 0
 //! state-per-host = 0
 //!
+//! [[nat.forward]]
+//! protocol = "tcp"
+//! port = 443
+//! to = "192.168.1.10"
+//! to-port = 8443
+//!
 //! [[route]]
 //! vrf = "default"
 //! prefix = "10.0.0.0/8"
@@ -631,7 +643,7 @@ pub const VERSION: u32 = 1;
 ///
 /// A new key also goes into `tests/data/every-key.lock` (the test reads it with every
 /// key required, and checks that every list in it has an item).
-pub const LOCK_SHAPE: u64 = 0x7bc1_2a5a_3248_1da2;
+pub const LOCK_SHAPE: u64 = 0xb374_251f_6aa7_5cbd;
 
 /// A bridge's ageing time, in seconds (IEEE 802.1Q 8.8.3, the recommended value).
 pub const BRIDGE_AGING_TIME: u32 = 300;
@@ -1099,6 +1111,20 @@ pub struct Nat {
     pub ipv4_id_rate_limit: bool,
     pub ports_per_host: u16,
     pub state_per_host: u16,
+    /// The forwarded ports.
+    #[serde(default)]
+    pub forward: Vec<NatForward>,
+}
+
+/// One forwarded port: `port` of the NAT's outside address, for `protocol`,
+/// belongs to `to`:`to_port`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct NatForward {
+    pub protocol: String,
+    pub port: u16,
+    pub to: String,
+    pub to_port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

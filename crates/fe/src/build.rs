@@ -1628,7 +1628,7 @@ pub(crate) fn build(
                         "nat mapping {index} in {vrf}: only the default VRF has NAT"
                     ));
                 }
-                nat_mappings.push((*index, *mapping));
+                nat_mappings.push((*index, *mapping, store.is_stale(key)));
             }
             (
                 Key::IcmpErrors { vrf },
@@ -1739,8 +1739,14 @@ pub(crate) fn build(
     firewall.sort_by_key(|rule| rule.id());
     let nat = match (nat_entry, nat_mappings.first()) {
         (Some(entry), _) => nat(entry, &nat_mappings, &active, &bindings[0])?,
-        (None, Some((index, _))) => {
-            return Err(format!("nat mapping {index}: the tables have no nat"))
+        // Rows left from before a resync go when it ends.
+        (None, Some(_)) if nat_mappings.iter().all(|(_, _, stale)| *stale) => None,
+        (None, Some(_)) => {
+            let index = nat_mappings
+                .iter()
+                .find(|(_, _, stale)| !stale)
+                .map_or(0, |(index, _, _)| *index);
+            return Err(format!("nat mapping {index}: the tables have no nat"));
         }
         (None, None) => None,
     };
@@ -1972,7 +1978,7 @@ fn srv6_flavors(flavors: table::Srv6Flavors) -> ruster_core::Srv6Flavors {
 /// missing or disabled (no traffic then crosses it).
 fn nat(
     entry: &table::Nat,
-    mappings: &[(u32, table::NatMapping)],
+    mappings: &[(u32, table::NatMapping, bool)],
     active: &BTreeMap<&str, (IfId, &str)>,
     bindings: &[LocalIpv4Binding],
 ) -> Result<Option<Nat>, String> {
@@ -2004,21 +2010,40 @@ fn nat(
         } => PortSet::psid(offset, length, psid),
     }
     .map_err(|e| format!("nat ports: {e:?}"))?;
-    let mut statics = [Vec::new(), Vec::new()];
-    for (index, mapping) in mappings {
+    let mut statics: [Vec<Nat44StaticMapping>; 2] = [Vec::new(), Vec::new()];
+    // The rows the writer holds now, then those left from before its resync
+    // (stale: it may not want them any more). A stale row that cannot stand
+    // beside the others is left out rather than refused: the writer cannot take
+    // it away before its resync ends, and that waits for this change.
+    let fresh = mappings.iter().filter(|(_, _, stale)| !stale);
+    let stale = mappings.iter().filter(|(_, _, stale)| *stale);
+    for (index, mapping, stale) in fresh.chain(stale) {
         let failed = |error: &str| format!("nat mapping {index}: {error}");
         let internal_address = Ipv4Address::from_octets(mapping.internal.octets());
-        if internal_address == public {
-            return Err(failed("the internal address is the NAT's external address"));
-        }
         // Behind MAP-E only the ports of the port set reach the router, and only
         // they may leave it.
-        if matches!(entry.ports, table::NatPorts::Psid { .. })
-            && !ports.contains(mapping.external_port)
-        {
+        let outside_set = matches!(entry.ports, table::NatPorts::Psid { .. })
+            && !ports.contains(mapping.external_port);
+        let list = &mut statics[usize::from(mapping.protocol == table::Protocol::Tcp)];
+        if *stale {
+            let clashes = list.iter().any(|other| {
+                other.external_port == mapping.external_port
+                    || (other.internal_address, other.internal_port)
+                        == (internal_address, mapping.internal_port)
+            });
+            if internal_address == public
+                || outside_set
+                || clashes
+                || list.len() >= NAT44_STATIC_MAPPINGS_MAX
+            {
+                continue;
+            }
+        } else if internal_address == public {
+            return Err(failed("the internal address is the NAT's external address"));
+        } else if outside_set {
             return Err(failed("the external port is outside the port set"));
         }
-        statics[usize::from(mapping.protocol == table::Protocol::Tcp)].push(Nat44StaticMapping {
+        list.push(Nat44StaticMapping {
             internal_address,
             internal_port: mapping.internal_port,
             external_port: mapping.external_port,

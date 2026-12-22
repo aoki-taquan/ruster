@@ -318,4 +318,9 @@ fn the_port_is_not_one_nat_gives_out_at_the_same_address() {
     }
     parse(&nat(40000, "")).unwrap();
     parse(&nat(4789, "ports = \"8192-32767\"\n")).unwrap();
+    // Nor one NAT forwards to a LAN host.
+    let forwarded = "ports = \"8192-32767\"\n\n[[nat.forward]]\nprotocol = \"udp\"\nport = 4789\nto = \"10.0.0.9\"\n";
+    let error = parse(&nat(4789, forwarded)).unwrap_err();
+    assert!(error.contains("forwarded by nat"), "{error}");
+    parse(&nat(4790, forwarded)).unwrap();
 }
