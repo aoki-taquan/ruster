@@ -16,7 +16,10 @@
 //! nothing of its link, or none at all (a connected route, which confd gives ribd
 //! itself) is left out, and a route with no next hop left is not given to ribd.
 //!
-//! Only the main table (the default VRF) is read. A blackhole route is a discard
+//! The main table is the default VRF's. The table of a VRF with BGP
+//! ([`ruster_config::vrf_table`], [`Routes::set_connected`] says which there are)
+//! is that VRF's: its routes go to ribd in that VRF, and their gateways are
+//! looked up among that VRF's prefixes. Other tables are passed over. A blackhole route is a discard
 //! route, an unreachable or prohibit route a reject route; other route types are
 //! not given.
 //!
@@ -34,7 +37,7 @@
 //! - RFC 8349 (`ietf-routing`): a route has next hops with an outgoing interface and
 //!   an address, or is a blackhole (discard) or unreachable (reject) route.
 //!
-//! Deviations: only the default VRF; a prohibit
+//! Deviations: a prohibit
 //! route rejects with the same Destination Unreachable as an unreachable one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,32 +88,57 @@ enum Held {
     Reject,
 }
 
+/// A route's place: its VRF (a number in [`Routes::vrfs`]) and its prefix.
+type At = (u16, IpAddr, u8);
+
 /// zebra's routes, and the interfaces that map their next hops.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Routes {
-    /// Network, prefix length, interface.
-    connected: Vec<(IpAddr, u8, String)>,
-    held: BTreeMap<(IpAddr, u8), Held>,
+    /// The VRFs routes are taken for; the default one is first and stays.
+    vrfs: Vec<String>,
+    /// The kernel table of each.
+    tables: BTreeMap<u32, u16>,
+    /// The prefixes as they were given: the default VRF's, and each other VRF's.
+    links: (Vec<Connected>, BTreeMap<String, Vec<Connected>>),
+    /// VRF, network, prefix length, interface.
+    connected: Vec<(u16, IpAddr, u8, String)>,
+    held: BTreeMap<At, Held>,
     /// The TAP devices' indexes, with the FE interface each stands for.
     taps: BTreeMap<u32, String>,
-    stale: BTreeSet<(IpAddr, u8)>,
+    stale: BTreeSet<At>,
     /// Routes not taken: another table or type, or past [`ROUTES_MAX`].
     pub passed_over: u64,
     /// Next hops left out: no gateway, or a link-local one.
     pub hops_left_out: u64,
 }
 
-fn key(prefix: IpAddr, len: u8) -> Key {
-    Key::Route {
-        vrf: DEFAULT_VRF.to_owned(),
-        prefix,
-        len,
+impl Default for Routes {
+    fn default() -> Self {
+        Self {
+            vrfs: vec![DEFAULT_VRF.to_owned()],
+            tables: BTreeMap::from([(MAIN_TABLE, 0)]),
+            links: Default::default(),
+            connected: Vec::new(),
+            held: BTreeMap::new(),
+            taps: BTreeMap::new(),
+            stale: BTreeSet::new(),
+            passed_over: 0,
+            hops_left_out: 0,
+        }
     }
 }
 
 impl Routes {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn key(&self, (vrf, prefix, len): At) -> Key {
+        Key::Route {
+            vrf: self.vrfs[usize::from(vrf)].clone(),
+            prefix,
+            len,
+        }
     }
 
     /// How many prefixes are held.
@@ -128,7 +156,7 @@ impl Routes {
         if taps == self.taps {
             return Vec::new();
         }
-        let keys: Vec<(IpAddr, u8)> = self.held.keys().copied().collect();
+        let keys: Vec<At> = self.held.keys().copied().collect();
         let before: Vec<Change> = keys.iter().map(|&k| self.change(k)).collect();
         self.taps = taps;
         keys.into_iter()
@@ -139,42 +167,109 @@ impl Routes {
             .collect()
     }
 
-    /// Takes the interfaces' prefixes; the changes for ribd of every route whose
-    /// next hops map differently now.
+    /// Takes the prefixes of the default VRF's interfaces; the changes for ribd of
+    /// every route whose next hops map differently now.
     pub fn set_connected(&mut self, connected: &[Connected]) -> Vec<Change> {
-        let connected: Vec<(IpAddr, u8, String)> = connected
-            .iter()
-            .filter_map(|c| {
+        self.links.0 = connected.to_vec();
+        self.relink()
+    }
+
+    /// Takes the VRFs with BGP, by name, each with the prefixes of its interfaces.
+    /// Routes are taken for these VRFs from now on. The changes for ribd: the
+    /// routes of a VRF that is not among them any more are deleted, and every
+    /// route whose next hops map differently now is given again.
+    pub fn set_vrfs(&mut self, of_vrfs: &BTreeMap<String, Vec<Connected>>) -> Vec<Change> {
+        self.links.1.clone_from(of_vrfs);
+        self.relink()
+    }
+
+    fn relink(&mut self) -> Vec<Change> {
+        let (connected, of_vrfs) = std::mem::take(&mut self.links);
+        let out = self.link(&connected, &of_vrfs);
+        self.links = (connected, of_vrfs);
+        out
+    }
+
+    fn link(
+        &mut self,
+        connected: &[Connected],
+        of_vrfs: &BTreeMap<String, Vec<Connected>>,
+    ) -> Vec<Change> {
+        let mut out = Vec::new();
+        // A VRF keeps its number while it stays; one that went gives its place
+        // to none (the numbers are not used again), so no route changes its VRF.
+        let gone: Vec<u16> = (1..self.vrfs.len())
+            .filter(|&at| !self.vrfs[at].is_empty() && !of_vrfs.contains_key(&self.vrfs[at]))
+            .map(|at| at as u16)
+            .collect();
+        for vrf in gone {
+            let ats: Vec<At> = self.held.keys().copied().filter(|at| at.0 == vrf).collect();
+            for at in ats {
+                if self.change(at).value.is_some() {
+                    out.push(Change::delete(self.key(at)));
+                }
+                self.held.remove(&at);
+                self.stale.remove(&at);
+            }
+            self.tables.retain(|_, of| *of != vrf);
+            self.vrfs[usize::from(vrf)].clear();
+        }
+        for name in of_vrfs.keys() {
+            let table = ruster_config::vrf_table(name);
+            if name != DEFAULT_VRF
+                && !self.vrfs.contains(name)
+                && !self.tables.contains_key(&table)
+                && self.vrfs.len() < usize::from(u16::MAX)
+            {
+                self.tables.insert(table, self.vrfs.len() as u16);
+                self.vrfs.push(name.clone());
+            }
+        }
+        let mut all = Vec::new();
+        let lists = std::iter::once((DEFAULT_VRF, connected)).chain(
+            of_vrfs
+                .iter()
+                .map(|(name, list)| (name.as_str(), &list[..])),
+        );
+        for (name, list) in lists {
+            let Some(vrf) = self.vrfs.iter().position(|v| v == name) else {
+                continue;
+            };
+            all.extend(list.iter().filter_map(|c| {
                 let (address, len) = c.prefix.split_once('/')?;
                 let address: IpAddr = address.parse().ok()?;
                 let len: u8 = len.parse().ok()?;
                 let max = if address.is_ipv4() { 32 } else { 128 };
-                (len <= max).then(|| (network(address, len), len, c.interface.clone()))
-            })
-            .collect();
-        let keys: Vec<(IpAddr, u8)> = self.held.keys().copied().collect();
+                (len <= max).then(|| (vrf as u16, network(address, len), len, c.interface.clone()))
+            }));
+        }
+        let keys: Vec<At> = self.held.keys().copied().collect();
         let before: Vec<Change> = keys.iter().map(|&k| self.change(k)).collect();
-        self.connected = connected;
+        self.connected = all;
         // Longest first, so the first that holds a gateway is the longest match.
-        self.connected.sort_by_key(|c| std::cmp::Reverse(c.1));
-        keys.into_iter()
-            .zip(before)
-            .map(|(k, before)| (self.change(k), before))
-            .filter(|(now, before)| now != before)
-            .map(|(now, _)| now)
-            .collect()
+        self.connected.sort_by_key(|c| std::cmp::Reverse(c.2));
+        out.extend(
+            keys.into_iter()
+                .zip(before)
+                .map(|(k, before)| (self.change(k), before))
+                .filter(|(now, before)| now != before)
+                .map(|(now, _)| now),
+        );
+        out
     }
 
-    /// The interface whose prefix holds `gateway`.
-    fn interface(&self, gateway: IpAddr) -> Option<&str> {
+    /// The interface of `vrf` whose prefix holds `gateway`.
+    fn interface(&self, vrf: u16, gateway: IpAddr) -> Option<&str> {
         self.connected
             .iter()
-            .find(|(n, len, _)| n.is_ipv4() == gateway.is_ipv4() && network(gateway, *len) == *n)
-            .map(|(_, _, name)| name.as_str())
+            .find(|(of, n, len, _)| {
+                *of == vrf && n.is_ipv4() == gateway.is_ipv4() && network(gateway, *len) == *n
+            })
+            .map(|(_, _, _, name)| name.as_str())
     }
 
     /// The change for ribd that makes it hold what is held for `at`.
-    fn change(&self, at: (IpAddr, u8)) -> Change {
+    fn change(&self, at: At) -> Change {
         let action = match self.held.get(&at) {
             None => None,
             Some(Held::Discard) => Some(RouteAction::Discard),
@@ -185,7 +280,10 @@ impl Routes {
                 let interface = |gateway: IpAddr, oif: Option<u32>| {
                     oif.and_then(|i| self.taps.get(&i))
                         .map(String::as_str)
-                        .or_else(|| self.interface(gateway).filter(|_| !is_link_local(gateway)))
+                        .or_else(|| {
+                            self.interface(at.0, gateway)
+                                .filter(|_| !is_link_local(gateway))
+                        })
                 };
                 let usable: Vec<(IpAddr, Option<u32>)> = gateways
                     .iter()
@@ -221,8 +319,8 @@ impl Routes {
             }
         };
         match action {
-            Some(action) => Change::set(key(at.0, at.1), Value::Route(action)),
-            None => Change::delete(key(at.0, at.1)),
+            Some(action) => Change::set(self.key(at), Value::Route(action)),
+            None => Change::delete(self.key(at)),
         }
     }
 
@@ -245,11 +343,11 @@ impl Routes {
     /// Takes one route message; the change for ribd, if it is one ribd may care
     /// about.
     pub fn take(&mut self, route: &Route) -> Option<Change> {
-        if route.table != MAIN_TABLE {
+        let Some(&vrf) = self.tables.get(&route.table) else {
             self.passed_over += 1;
             return None;
-        }
-        let at = (route.prefix, route.len);
+        };
+        let at = (vrf, route.prefix, route.len);
         let given_before = self.held.contains_key(&at) && self.change(at).value.is_some();
         self.stale.remove(&at);
         let held = match (route.new, route.kind) {
@@ -308,19 +406,21 @@ impl Routes {
     /// Removes the routes zebra did not send again; their deletes for ribd.
     pub fn sweep(&mut self) -> Vec<Change> {
         let stale = std::mem::take(&mut self.stale);
-        stale
-            .into_iter()
-            .filter(|at| self.held.remove(at).is_some())
-            .map(|(prefix, len)| Change::delete(key(prefix, len)))
-            .collect()
+        let mut out = Vec::new();
+        for at in stale {
+            if self.held.remove(&at).is_some() {
+                out.push(Change::delete(self.key(at)));
+            }
+        }
+        out
     }
 
     /// Removes every route; their deletes for ribd.
     pub fn clear(&mut self) -> Vec<Change> {
         self.stale.clear();
-        std::mem::take(&mut self.held)
-            .into_keys()
-            .map(|(prefix, len)| Change::delete(key(prefix, len)))
+        let held = std::mem::take(&mut self.held);
+        held.into_keys()
+            .map(|at| Change::delete(self.key(at)))
             .collect()
     }
 }

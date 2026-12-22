@@ -153,6 +153,15 @@ impl Module {
                         ospf: config.ospf.clone(),
                         ospf6: config.ospf6.clone(),
                         connected: crate::bgp::connected(&config.interfaces),
+                        vrf_connected: config
+                            .bgp
+                            .iter()
+                            .flat_map(|bgp| &bgp.vrf)
+                            .map(|vrf| {
+                                let of = crate::bgp::connected_of(&config.interfaces, &vrf.name);
+                                (vrf.name.clone(), of)
+                            })
+                            .collect(),
                         evpn: if self == Self::Bird {
                             crate::bgp::evpn_vnis(&config.vxlan, &config.srv6, &config.bridges)
                         } else {

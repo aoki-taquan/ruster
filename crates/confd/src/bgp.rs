@@ -244,7 +244,7 @@ pub fn connected(interfaces: &[InterfaceConfig]) -> Vec<Connected> {
 }
 
 /// The same of the interfaces of `vrf`.
-fn connected_of(interfaces: &[InterfaceConfig], vrf: &str) -> Vec<Connected> {
+pub fn connected_of(interfaces: &[InterfaceConfig], vrf: &str) -> Vec<Connected> {
     let mut out = Vec::new();
     for interface in interfaces
         .iter()

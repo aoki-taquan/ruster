@@ -192,7 +192,7 @@ fn the_bridge_writes_applies_and_puts_back() {
     let connected = connected();
     let part = part_of(Some(&with_include), &connected);
     let mut bridge = Bridge::new(file.clone(), script(&dir), 2620);
-    assert_eq!(bridge.take(&part).unwrap(), connected);
+    assert_eq!(bridge.take(&part).unwrap().connected, connected);
     let written = std::fs::read_to_string(&file).unwrap();
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
@@ -462,17 +462,45 @@ exit
     assert!(!text.contains("ipv6 router isis"), "{text}");
 }
 
-/// BGP in a VRF is refused, with the VRF's name, rather than left out.
+/// BGP in a VRF is its own `router bgp … vrf` on the VRF's device, with its own
+/// prefix lists and route maps, after the default VRF's.
 #[test]
-fn bgp_in_a_vrf_is_refused() {
+fn bgp_in_a_vrf_is_written_with_the_vrf_s_device() {
     let mut with_vrf = bgp();
     with_vrf.vrf.push(ruster_config::BgpVrf {
         name: "red".into(),
-        asn: 65001,
+        asn: 65010,
         router_id: "10.9.0.1".into(),
-        networks: Vec::new(),
-        neighbor: Vec::new(),
+        networks: vec!["10.9.0.0/24".into()],
+        neighbor: vec![BgpNeighbor {
+            address: "10.9.0.10".into(),
+            remote_as: 65020,
+            description: Vec::new(),
+            evpn: false,
+        }],
     });
-    let error = config(Some(&with_vrf), &[], "", 2620).unwrap_err();
-    assert_eq!(error, "bgp vrf \"red\": BGP in a VRF is not taken yet");
+    let plain = config(Some(&bgp()), &connected(), "", 2620).unwrap();
+    let text = config(Some(&with_vrf), &connected(), "", 2620).unwrap();
+    let red = text
+        .strip_prefix(plain.as_str())
+        .expect("the default VRF's stays as it is");
+    assert_eq!(
+        red,
+        "ip prefix-list ruster-vrf-red-out-v4 seq 5 permit 10.9.0.0/24\n\
+         route-map ruster-vrf-red-in permit 10\n set ipv6 next-hop prefer-global\nexit\n\
+         route-map ruster-vrf-red-out permit 10\n match ip address prefix-list ruster-vrf-red-out-v4\nexit\n\
+         route-map ruster-vrf-red-out deny 100\nexit\n\
+         router bgp 65010 vrf vrf-red\n bgp router-id 10.9.0.1\n\
+         \x20no bgp default ipv4-unicast\n no bgp network import-check\n\
+         \x20neighbor 10.9.0.10 remote-as 65020\n\
+         \x20address-family ipv4 unicast\n  network 10.9.0.0/24\n\
+         \x20 neighbor 10.9.0.10 activate\n\
+         \x20 neighbor 10.9.0.10 route-map ruster-vrf-red-in in\n\
+         \x20 neighbor 10.9.0.10 route-map ruster-vrf-red-out out\n\
+         \x20exit-address-family\nexit\n"
+    );
+    // A name that is not one of a VRF's device is refused, with the VRF's name.
+    with_vrf.vrf[0].name = "red blue".into();
+    let error = config(Some(&with_vrf), &connected(), "", 2620).unwrap_err();
+    assert_eq!(error, "bgp vrf \"red blue\": not a VRF name");
 }
