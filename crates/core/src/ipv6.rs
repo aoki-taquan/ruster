@@ -731,6 +731,9 @@ pub(crate) fn complete<S: crate::PacketSlot, T: TraceSink>(
         via,
         trace,
     );
+    if let Outcome::Transmit(egress) = &outcome {
+        crate::tcp_mss::apply(outer, packet.bytes_mut(), ingress, Some(*egress));
+    }
     match outcome {
         Outcome::Transmit(egress) => match outer.srv6_policy(egress).map_or(Ok(egress), |policy| {
             crate::srv6::transmit(&mut packet, policy, outer, trace)
@@ -791,6 +794,7 @@ pub(crate) fn complete<S: crate::PacketSlot, T: TraceSink>(
                 return Completed::Dropped;
             }
             if let Some(queue) = control {
+                crate::tcp_mss::apply(outer, packet.bytes_mut(), ingress, None);
                 queue.push_local(ingress, packet.bytes_mut());
             }
             packet.consume(crate::ConsumeReason::LocalToControl);

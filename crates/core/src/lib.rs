@@ -39,6 +39,10 @@ mod slot_index;
 mod slot_list;
 mod source_validation;
 mod srv6;
+mod tcp_mss;
+pub use tcp_mss::{
+    clamp_tcp_mss, TcpMssClamp, TcpMssLimit, TCP_MSS_IPV4_OVERHEAD, TCP_MSS_IPV6_OVERHEAD,
+};
 mod time;
 mod tunnel;
 mod vlan;

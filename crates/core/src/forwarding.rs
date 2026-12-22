@@ -1400,6 +1400,8 @@ pub struct ForwardingSnapshot<'a> {
     pub(crate) unreachable: &'a [(IfId, crate::Ipv4Address)],
     /// PPPoE sessions ([`ForwardingSnapshot::with_pppoe`]).
     pub(crate) pppoe: &'a [crate::PppoeSession],
+    /// Interfaces that lower the MSS of TCP ([`ForwardingSnapshot::with_tcp_mss`]).
+    pub(crate) tcp_mss: &'a [crate::TcpMssClamp],
     /// VLAN sub-interfaces ([`ForwardingSnapshot::with_vlans`]).
     pub(crate) vlans: &'a [crate::VlanBinding],
     /// Frames for the control side ([`ForwardingSnapshot::with_punt_frames`]).
@@ -1642,6 +1644,7 @@ impl<'a> ForwardingSnapshot<'a> {
             srv6: None,
             unreachable: &[],
             pppoe: &[],
+            tcp_mss: &[],
             vlans: &[],
             punt: &[],
             now: MonotonicMillis(0),
@@ -2045,6 +2048,13 @@ impl<'a> ForwardingSnapshot<'a> {
         Self { pppoe, ..self }
     }
 
+    /// Lowers the MSS of the TCP connections opened through the interfaces of
+    /// `tcp_mss` (see [`crate::TcpMssClamp`]); the outer snapshot's count.
+    #[must_use]
+    pub fn with_tcp_mss(self, tcp_mss: &'a [crate::TcpMssClamp]) -> Self {
+        Self { tcp_mss, ..self }
+    }
+
     /// Copies the frames `punt` matches into the control queue instead of
     /// forwarding them (see [`crate::PuntFrameMatch`]); the outer snapshot's count.
     #[must_use]
@@ -2169,6 +2179,7 @@ impl<'a> ForwardingSnapshot<'a> {
             srv6: None,
             unreachable: &[],
             pppoe: &[],
+            tcp_mss: &[],
             vlans: &[],
             punt: &[],
             now: MonotonicMillis(0),
@@ -2627,6 +2638,7 @@ impl ValidatedForwardingOwner {
             srv6: None,
             unreachable: &[],
             pppoe: &[],
+            tcp_mss: &[],
             vlans: &[],
             punt: &[],
             now: MonotonicMillis(0),
@@ -4203,6 +4215,14 @@ where
                                 &mut nat44_icmp,
                                 nat_now_ms,
                             )?;
+                            // After NAT's rewrite, which writes the whole TCP
+                            // checksum it computed from the frame as received.
+                            crate::tcp_mss::apply(
+                                all_vrfs,
+                                frame,
+                                ingress,
+                                Some(decision.egress()),
+                            );
                             // NAT-FRAG: the first fragment as it leaves (addresses,
                             // MACs, and the ID generated above) is what every later
                             // fragment of its datagram gets.
@@ -4294,6 +4314,7 @@ where
                     } else {
                         let reason = if snapshot.local_to_control {
                             if let Some(queue) = control.as_deref_mut() {
+                                crate::tcp_mss::apply(all_vrfs, packet.bytes_mut(), ingress, None);
                                 queue.push_local(ingress, packet.bytes_mut());
                             }
                             ConsumeReason::LocalToControl
