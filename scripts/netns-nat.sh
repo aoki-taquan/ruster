@@ -273,7 +273,7 @@ done
 [[ -n "$held" ]] || fail "ruster show does not count NAT's mappings: $(ruster show 2>&1 | grep '^nat ')"
 sed 's/^ports = "20000-20999"/ports = "21000-21999"/' "$work/router.toml" >"$work/other-ports.toml"
 out=$(ruster diff "$work/other-ports.toml" 2>&1) || fail "ruster diff: $out"
-grep -qE '^NAT: the TCP mappings end \([0-9]+ now\): the port range changes' <<<"$out" \
+grep -qE '^NAT: the TCP mappings end \(at most [0-9]+\): the port range changes' <<<"$out" \
   || fail "ruster diff does not say that the NAT mappings end: $out"
 out=$(ruster diff "$work/router.toml" 2>&1) || fail "ruster diff: $out"
 grep -q '^NAT' <<<"$out" && fail "ruster diff of the file in use says NAT changes: $out"

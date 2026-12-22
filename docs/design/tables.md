@@ -234,7 +234,7 @@ FEが起動し直すと0から。
 | `drop` | 転送が捨てた理由（`ROUTE_MISS`、`FIREWALL_DEFAULT_DENIED`など） | 0でないものだけ |
 | `fe-drop` | 転送の外でFEが捨てたもの（`to-kernel`、`from-kernel`、`handed-to-owner`、`fragmentation`、`overlay`、`bridge-member-too-big`など）。ブリッジごとの捨てた数は入らない | 0でないものだけ |
 | `firewall` | 通した数（`allowed-new`、`allowed-established`）、止めた数（`denied-by-rule`、`denied-default`、`invalid-packets`、`state-full`）、追っている通信（`states`は片付け前の期限切れも含む。`states-capacity`、`states-expired`、`states-revoked`） | 規則がある間は全部（0も）。規則が初めて入ったときから数える |
-| `nat` | NATが持っている数（`udp-mappings`、`tcp-mappings`、`tcp-sessions`、`icmp-mappings`）。片付け前の期限切れも含む | NATを使っている間は全部（0も） |
+| `nat` | NATが持っている数（`udp-mappings`、`tcp-mappings`、`tcp-sessions`、`icmp-mappings`）。期限が切れたものも、その場所が次の通信に使われるか、NATの通信が全部切れるまで数に入るので、使っている数の上限 | NATを使っている間は全部（0も） |
 
 ## 通知
 

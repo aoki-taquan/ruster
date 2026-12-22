@@ -6222,9 +6222,9 @@ fn a_check_says_what_becomes_of_the_nat_s_mappings() {
         assert_eq!(
             check(&mut bench, &mut config, &[ports]),
             ok(
-                "NAT: the UDP mappings end (1 now): the port range changes\n\
-                NAT: the TCP mappings end (0 now): the port range changes\n\
-                NAT: the ICMP mappings end (0 now): the port range changes\n"
+                "NAT: the UDP mappings end (at most 1): the port range changes\n\
+                NAT: the TCP mappings end (at most 0): the port range changes\n\
+                NAT: the ICMP mappings end (at most 0): the port range changes\n"
             )
         );
     }
@@ -6232,7 +6232,7 @@ fn a_check_says_what_becomes_of_the_nat_s_mappings() {
     assert_eq!(
         check(&mut bench, &mut config, &[inside]),
         ok(
-            "NAT: the UDP mappings end (1 now) if one of them holds port 40003, \
+            "NAT: the UDP mappings end (at most 1) if one of them holds port 40003, \
             which is forwarded\n"
         )
     );
@@ -6242,7 +6242,7 @@ fn a_check_says_what_becomes_of_the_nat_s_mappings() {
     assert_eq!(
         check(&mut bench, &mut config, &[off]),
         ok("NAT is turned off: its mappings are not used any more \
-            (1 UDP, 0 TCP, 0 ICMP now)\n")
+            (at most 1 UDP, 0 TCP, 0 ICMP)\n")
     );
 
     // The checks changed nothing; sent for real, the mapping ends as was said.

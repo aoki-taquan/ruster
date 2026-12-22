@@ -172,7 +172,7 @@ impl Publication {
     }
 
     /// What taking `next` (`None`: tables without NAT) after `self` does to the
-    /// mappings, as lines for a person; `held` is how many there are now
+    /// mappings, as lines for a person; `held` is how many there are at most
     /// ([`Nat::counts`]). Nothing when nothing of NAT changes. It says what
     /// [`Nat::publish`] does, without the runtimes: whether a mapping holds a
     /// port is not known here, so a newly forwarded port inside the port range is
@@ -186,7 +186,7 @@ impl Publication {
         let Some(next) = next else {
             return format!(
                 "NAT is turned off: its mappings are not used any more \
-                 ({} UDP, {} TCP, {} ICMP now)\n",
+                 (at most {} UDP, {} TCP, {} ICMP)\n",
                 held("udp-mappings"),
                 held("tcp-mappings"),
                 held("icmp-mappings"),
@@ -241,10 +241,10 @@ impl Publication {
             let count = held(count);
             match (ended, forwarded) {
                 (Some(why), _) => out.push_str(&format!(
-                    "NAT: the {protocol} mappings end ({count} now): {why}\n"
+                    "NAT: the {protocol} mappings end (at most {count}): {why}\n"
                 )),
                 (None, Some(port)) => out.push_str(&format!(
-                    "NAT: the {protocol} mappings end ({count} now) if one of them holds \
+                    "NAT: the {protocol} mappings end (at most {count}) if one of them holds \
                      port {port}, which is forwarded\n"
                 )),
                 (None, None) => {}
@@ -278,19 +278,21 @@ pub(crate) struct Nat {
 }
 
 impl Nat {
-    /// The mappings and TCP sessions held, expired ones not yet let go included;
-    /// nothing while NAT is off.
+    /// The mappings and TCP sessions the runtimes hold; nothing while NAT is off.
+    /// An expired one is counted until its place is taken by a new one or the
+    /// mappings are flushed, so these are upper bounds of what is in use.
     pub(crate) fn counts(&self) -> Option<[(&'static str, u64); 4]> {
-        let udp = self.udp.mappings().iter().filter(|m| m.is_occupied());
-        let tcp = self.tcp.mappings().iter().filter(|m| m.is_occupied());
-        let sessions = self.tcp.sessions().iter().filter(|s| s.is_occupied());
-        let icmp = self.icmp.mappings().iter().filter(|m| m.is_occupied());
+        let (udp, tcp, icmp) = (
+            self.udp.occupancy(),
+            self.tcp.occupancy(),
+            self.icmp.occupancy(),
+        );
         self.on.then(|| {
             [
-                ("udp-mappings", udp.count() as u64),
-                ("tcp-mappings", tcp.count() as u64),
-                ("tcp-sessions", sessions.count() as u64),
-                ("icmp-mappings", icmp.count() as u64),
+                ("udp-mappings", udp.mappings.occupied() as u64),
+                ("tcp-mappings", tcp.mappings.occupied() as u64),
+                ("tcp-sessions", tcp.sessions.occupied() as u64),
+                ("icmp-mappings", icmp.mappings.occupied() as u64),
             ]
         })
     }

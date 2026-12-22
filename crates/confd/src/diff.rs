@@ -15,7 +15,7 @@
 //!    file makes for it ([`crate::Confd::check_tables`]): "takes it", "no change"
 //!    when its tables stay as they are, the reason it would refuse them, or one of
 //!    the lines below. The FE also says which of NAT's mappings would end, and
-//!    why, with how many there are now.
+//!    why, with how many there are at most.
 //! 5. A section for each process that takes a part ([`crate::part`]): what it says
 //!    taking its part would change (`ruster-unbound`, `ruster-kea`, `ruster-frr` and `ruster-bird`
 //!    diff the files they write; `ruster-pppoed`, `ruster-dhcpc` and neighd's RA
