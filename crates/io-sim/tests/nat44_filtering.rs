@@ -1090,31 +1090,41 @@ fn a_static_mapping_is_open_in_every_mode_and_the_firewall_still_judges() {
     let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings).unwrap();
     let any = prefix(Ipv4Address::from_octets([0; 4]), 0);
     let lan = prefix(Ipv4Address::from_octets([10, 0, 0, 0]), 24);
-    let outbound_rule = rule(
-        10,
-        LAN,
-        WAN,
-        lan,
-        any,
-        FirewallProtocol::Udp,
-        ports(1, u16::MAX),
-    );
+    let outbound = |id, protocol| rule(id, LAN, WAN, lan, any, protocol, ports(1, u16::MAX));
     // Written with the inside address and port.
-    let inbound_rule = rule(
-        30,
-        WAN,
-        LAN,
-        any,
-        prefix(HOST, 32),
-        FirewallProtocol::Udp,
-        ports(PORT, PORT),
-    );
+    let inbound = |id, protocol| {
+        rule(
+            id,
+            WAN,
+            LAN,
+            any,
+            prefix(HOST, 32),
+            protocol,
+            ports(PORT, PORT),
+        )
+    };
+    let outbound_only = [
+        outbound(10, FirewallProtocol::Udp),
+        outbound(11, FirewallProtocol::Tcp),
+    ];
+    let with_inbound = [
+        outbound_only[0],
+        outbound_only[1],
+        inbound(30, FirewallProtocol::Udp),
+        inbound(31, FirewallProtocol::Tcp),
+    ];
+    let fixed = ruster_core::Nat44StaticMappings::new(&[ruster_core::Nat44StaticMapping {
+        internal_address: HOST,
+        internal_port: PORT,
+        external_port: SERVICE,
+    }])
+    .unwrap();
     for filtering in [
         Nat44Filtering::EndpointIndependent,
         Nat44Filtering::AddressDependent,
         Nat44Filtering::AddressAndPortDependent,
     ] {
-        for rules in [&[outbound_rule][..], &[outbound_rule, inbound_rule][..]] {
+        for rules in [&outbound_only[..], &with_inbound[..]] {
             let udp_config = udp_config(&snapshot, filtering);
             let tcp_config = tcp_config(&snapshot, filtering);
             let mut udp_mappings = [Nat44UdpMappingSlot::default(); 1];
@@ -1122,48 +1132,51 @@ fn a_static_mapping_is_open_in_every_mode_and_the_firewall_still_judges() {
             let mut udp_indexes =
                 UdpTestIndexes::new(udp_config, udp_mappings.len(), udp_peers.len());
             let mut udp_nat = udp_indexes.runtime(udp_config, &mut udp_mappings, &mut udp_peers);
-            udp_nat
-                .install_static_mappings(
-                    ruster_core::Nat44StaticMappings::new(&[ruster_core::Nat44StaticMapping {
-                        internal_address: HOST,
-                        internal_port: PORT,
-                        external_port: SERVICE,
-                    }])
-                    .unwrap(),
-                )
-                .unwrap();
+            udp_nat.install_static_mappings(fixed).unwrap();
             let mut tcp_mappings = [Nat44TcpMappingSlot::default(); 1];
             let mut tcp_sessions = [Nat44TcpSessionSlot::default(); 2];
             let mut tcp_nat =
                 support::tcp_runtime(tcp_config, &mut tcp_mappings, &mut tcp_sessions);
+            tcp_nat.install_static_mappings(fixed).unwrap();
             let firewall_config = firewall_config(&snapshot, rules);
             let mut firewall_slots = [FirewallStateSlot::default(); 8];
             let mut firewall = FirewallRuntime::new(firewall_config, &mut firewall_slots);
             let mut io = SimIo::new();
-            let inbound = udp(REMOTE2, PUBLIC, 9_000, SERVICE);
-            io.inject(WAN, inbound.clone());
-            io.run_nat44_udp_and_tcp_with_firewall_once(
-                1,
-                &snapshot,
-                &udp_config,
-                Some(&mut udp_nat),
-                &tcp_config,
-                Some(&mut tcp_nat),
-                &firewall_config,
-                Some(&mut firewall),
-                MonotonicMillis(0),
-                &mut NoTrace,
-            )
-            .unwrap();
-            if rules.len() == 2 {
-                assert_tx(&mut io, LAN, (REMOTE2, 9_000), (HOST, PORT));
-                assert_eq!(udp_nat.counters().inbound_translated, 1);
-                assert_eq!(firewall.counters().allowed_new, 1);
-            } else {
-                assert_drop(&mut io, DropReason::FirewallDefaultDenied, &inbound);
-                assert_eq!(udp_nat.counters().inbound_translated, 0);
-                assert_eq!(firewall.counters().allowed_new, 0);
+            for (number, inbound) in [
+                udp(REMOTE2, PUBLIC, 9_000, SERVICE),
+                tcp(REMOTE2, PUBLIC, 9_000, SERVICE, SYN),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let allowed = u64::try_from(number).unwrap() + 1;
+                io.inject(WAN, inbound.clone());
+                io.run_nat44_udp_and_tcp_with_firewall_once(
+                    1,
+                    &snapshot,
+                    &udp_config,
+                    Some(&mut udp_nat),
+                    &tcp_config,
+                    Some(&mut tcp_nat),
+                    &firewall_config,
+                    Some(&mut firewall),
+                    MonotonicMillis(0),
+                    &mut NoTrace,
+                )
+                .unwrap();
+                let translated =
+                    udp_nat.counters().inbound_translated + tcp_nat.counters().inbound_translated;
+                if rules.len() == with_inbound.len() {
+                    assert_tx(&mut io, LAN, (REMOTE2, 9_000), (HOST, PORT));
+                    assert_eq!(translated, allowed);
+                    assert_eq!(firewall.counters().allowed_new, allowed);
+                } else {
+                    assert_drop(&mut io, DropReason::FirewallDefaultDenied, &inbound);
+                    assert_eq!(translated, 0);
+                    assert_eq!(firewall.counters().allowed_new, 0);
+                }
             }
+            assert_eq!(tcp_nat.occupancy().sessions.occupied(), 0);
         }
     }
 }

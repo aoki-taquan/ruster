@@ -24,6 +24,10 @@
 //!   open to every outside endpoint whatever the filtering mode is, it never
 //!   expires, and it is outside the per-host limits. With a forward firewall
 //!   the firewall still judges every packet.
+//! - For TCP that means no connection state either (RFC 5382 REQ-2 to REQ-5):
+//!   every segment to or from a static mapping is translated whatever its
+//!   flags, an inbound SYN is never held, and the limit on inbound sessions
+//!   from one remote address does not apply.
 //! - Putting in a static mapping whose external port a mapping holds, live or
 //!   expired, needs that protocol's NAT state flushed first.
 //! - A mapping the static mapping's internal endpoint already has on another
