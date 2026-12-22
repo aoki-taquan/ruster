@@ -204,6 +204,27 @@ fn a_refused_part_is_put_again_after_a_while() {
     assert_eq!(dns.taken.len(), 1);
 }
 
+/// Taking a part may restart the software behind the process: one that keeps
+/// being refused is put less and less often.
+#[test]
+fn a_part_refused_again_waits_twice_as_long() {
+    let mut rig = Rig::new();
+    let mut dns = Process::new(&mut rig);
+    dns.refuse = Some("192.0.2.53");
+    rig.run(&mut [&mut dns]);
+    let retry = ruster_confd::RESYNC_END_RETRY_MS;
+    // Refused again at `retry`: the next goes at 3 * retry, not 2 * retry.
+    rig.now_ms = retry;
+    rig.run(&mut [&mut dns]);
+    dns.refuse = None;
+    rig.now_ms = 3 * retry - 1;
+    rig.run(&mut [&mut dns]);
+    assert!(dns.taken.is_empty());
+    rig.now_ms = 3 * retry;
+    rig.run(&mut [&mut dns]);
+    assert_eq!(dns.taken.len(), 1);
+}
+
 #[test]
 fn a_process_that_is_not_connected_is_named_in_the_answer() {
     let mut rig = Rig::new();

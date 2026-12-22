@@ -243,6 +243,8 @@ struct Peer {
     /// with the next change, or [`RESYNC_END_RETRY_MS`] after this (what the peer
     /// refused for may have gone).
     patch_refused: Option<Option<u64>>,
+    /// Since when the peer owes an answer, if it does.
+    owes_since: Option<u64>,
 }
 
 /// The control process (`<run>/kea/punt.sock`) that DHCP frames are handed to.
@@ -343,6 +345,8 @@ pub struct Confd {
     sources: source::Sources,
     /// Counts the changes of the sources' values.
     values_changed: u64,
+    /// The time of the last step.
+    now_ms: u64,
     counters: ConfdCounters,
     /// Counts [`Confd::set_config`] calls; each patch carries the one it came from.
     generation: u64,
@@ -364,6 +368,7 @@ impl Confd {
         Self {
             sources: source::Sources::new(&config.sources),
             values_changed: 0,
+            now_ms: 0,
             current: config.clone(),
             config,
             fe: None,
@@ -523,6 +528,24 @@ impl Confd {
             && self.parts.settled()
     }
 
+    /// True while a connected process owes an answer and has not owed it for
+    /// [`apply::GIVE_UP_MS`]: a new configuration waits for these answers. One that
+    /// has said nothing for that long does not hold a new configuration up.
+    pub fn awaits_answers(&self) -> bool {
+        let fresh = |since: Option<u64>| {
+            since.is_none_or(|since| self.now_ms.saturating_sub(since) < apply::GIVE_UP_MS)
+        };
+        [&self.fe, &self.ribd, &self.neighd]
+            .into_iter()
+            .flatten()
+            .any(|peer| {
+                !peer.client.is_closed()
+                    && (!peer.in_flight.is_empty() || peer.resync_end.is_some())
+                    && fresh(peer.owes_since)
+            })
+            || self.parts.awaits_answers(self.now_ms)
+    }
+
     /// The processes that are not connected now: of those that take a module's
     /// part, the ones whose module is in the configuration.
     pub fn absent(&self) -> Vec<PeerKind> {
@@ -590,6 +613,7 @@ impl Confd {
             resync_end: None,
             resync_end_refused: None,
             patch_refused: None,
+            owes_since: None,
         };
         if peer.held {
             if !desired.is_empty() {
@@ -1067,6 +1091,7 @@ fn send_diff(
             && !peer.held
             && peer.in_flight.is_empty()
             && peer.resync_end.is_none()
+            && peer.resync_end_refused.is_none()
             && peer.patch_refused.is_none()
         {
             peer.resync_end = Some(peer.client.resync_end());
@@ -1086,6 +1111,17 @@ fn send_diff(
 
 impl Task for Confd {
     fn step(&mut self, now_ms: u64) -> Progress {
+        self.now_ms = now_ms;
+        for peer in [&mut self.fe, &mut self.ribd, &mut self.neighd]
+            .into_iter()
+            .flatten()
+        {
+            if peer.in_flight.is_empty() && peer.resync_end.is_none() {
+                peer.owes_since = None;
+            } else {
+                peer.owes_since.get_or_insert(now_ms);
+            }
+        }
         let waiting = self.sources.waiting();
         let (mut progress, changed) = self.sources.step(now_ms);
         if changed {

@@ -20,8 +20,9 @@
 //! a new configuration from `ruster apply`, confd puts the configuration before back
 //! ([`crate::apply`]), which for the refusing process is the part it already holds.
 //! A part that stays refused (one put when the process connected, or after a source's
-//! values changed) is put again every [`crate::RESYNC_END_RETRY_MS`]: what it was
-//! refused for may have gone.
+//! values changed) is put again [`crate::RESYNC_END_RETRY_MS`] later: what it was
+//! refused for may have gone. Each refusal in a row doubles the wait, up to about
+//! 10 minutes.
 //!
 //! A connection that has not named its module is dropped when
 //! [`MAX_UNNAMED`] newer ones wait on the same socket.
@@ -211,9 +212,12 @@ struct Taker {
     in_flight: Vec<(u32, u64, String)>,
     /// The token of the check waiting for an answer, if one is.
     checking: Option<u32>,
-    /// The process refused a part; when. It is put again
-    /// [`crate::RESYNC_END_RETRY_MS`] after this.
+    /// The process refused a part; when. It is put again after a while.
     refused_at: Option<u64>,
+    /// How many times in a row it refused: each time the wait doubles.
+    refusals: u32,
+    /// Since when the process owes an answer to a PUT, if it does.
+    owes_since: Option<u64>,
 }
 
 impl Taker {
@@ -348,6 +352,17 @@ impl Parts {
             .all(|t| t.conn.is_closed() || t.in_flight.is_empty())
     }
 
+    /// True while a connected process owes an answer to a PUT, for less than
+    /// [`crate::apply::GIVE_UP_MS`].
+    pub(crate) fn awaits_answers(&self, now_ms: u64) -> bool {
+        self.takers.values().any(|t| {
+            !t.conn.is_closed()
+                && !t.in_flight.is_empty()
+                && t.owes_since
+                    .is_none_or(|since| now_ms.saturating_sub(since) < crate::apply::GIVE_UP_MS)
+        })
+    }
+
     /// Closes the connections whose process has not answered a part put to it.
     pub(crate) fn close_unanswered(&mut self) {
         for taker in self.takers.values_mut() {
@@ -413,6 +428,8 @@ impl Parts {
                 in_flight: Vec::new(),
                 checking: None,
                 refused_at: None,
+                refusals: 0,
+                owes_since: None,
             };
             // A process that started again does not answer the older one's check.
             if self.checked.get(&module) == Some(&Checked::NoAnswer) {
@@ -468,17 +485,26 @@ impl Parts {
                 if message.code.class() == 2 {
                     taker.held = Some(part);
                     taker.refused_at = None;
+                    taker.refusals = 0;
                 } else {
                     let reason = String::from_utf8_lossy(&message.payload).into_owned();
                     refusals.push((*module, reason, generation));
-                    taker.refused_at.get_or_insert(now_ms);
+                    taker.refused_at = Some(now_ms);
+                    taker.refusals = taker.refusals.saturating_add(1);
                 }
             }
+            if taker.in_flight.is_empty() {
+                taker.owes_since = None;
+            } else {
+                taker.owes_since.get_or_insert(now_ms);
+            }
             // A refused part goes again after a while, though nothing changed: what
-            // it was refused for may have gone. Generation 0: no `ruster apply`
-            // waits on it.
+            // it was refused for may have gone. Each refusal in a row doubles the
+            // wait (taking a part may restart the software behind the process).
+            // Generation 0: no `ruster apply` waits on it.
             if let Some(at) = taker.refused_at {
-                let retry_at = at.saturating_add(crate::RESYNC_END_RETRY_MS);
+                let wait = crate::RESYNC_END_RETRY_MS << taker.refusals.saturating_sub(1).min(6);
+                let retry_at = at.saturating_add(wait);
                 if taker.conn.is_closed() {
                     taker.refused_at = None;
                 } else if now_ms < retry_at {

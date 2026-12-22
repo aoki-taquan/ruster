@@ -265,6 +265,24 @@ fn confd_stops_waiting_after_a_while() {
         answers[0].1.contains("the FE is not connected"),
         "{answers:?}"
     );
+    // It is connected again and still says nothing. While it may yet answer, the
+    // next apply waits for it; after that it is taken, and waits as the first did.
+    let mut silent = Server::new();
+    let (a, b) = UnixStream::pair().unwrap();
+    silent
+        .attach(a, &[sid::INTERFACE, sid::ADDRESS, sid::ICMP_ERRORS])
+        .unwrap();
+    rig.confd.connect_fe(b).unwrap();
+    rig.answers();
+    rig.cli.post(&["config"], text(1200).as_bytes());
+    let answers = rig.answers();
+    assert_eq!(answers[0].0, Code::SERVICE_UNAVAILABLE, "{answers:?}");
+    rig.now_ms += GIVE_UP_MS;
+    rig.cli.post(&["config"], text(1200).as_bytes());
+    assert!(rig.answers().is_empty());
+    rig.now_ms += ANSWER_WAIT_MS;
+    let answers = rig.answers();
+    assert_eq!(answers[0].0, Code::GATEWAY_TIMEOUT, "{answers:?}");
 }
 
 #[test]

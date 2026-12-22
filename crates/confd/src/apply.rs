@@ -38,9 +38,10 @@
 //! already disconnected when the file came is not waited for) is waited for too: it
 //! gets everything when it connects again, and its answer counts. After [`GIVE_UP_MS`]
 //! confd stops waiting, logs it, and keeps the configuration as a version, since it
-//! is the one in use; the connections that still owe an answer are closed, so that
-//! the next change does not wait for them (such a process gets everything again when
-//! it is connected again). Only one change is applied at a time.
+//! is the one in use; the connections that still owe an answer are closed (such a
+//! process gets everything again when it is connected again). A process that has
+//! owed an answer for that long does not make the next change wait with 5.03: the
+//! change is taken, and waits for it as above. Only one change is applied at a time.
 //!
 //! # Confirming
 //!
@@ -370,7 +371,7 @@ impl Apply {
         now_ms: u64,
     ) -> Option<(Code, String)> {
         let path: Vec<&str> = request.path.iter().map(String::as_str).collect();
-        let busy = self.pending.is_some() || !confd.settled();
+        let busy = self.pending.is_some() || confd.awaits_answers();
         let mut confirm = None;
         let candidate = match (request.code, path.as_slice()) {
             (Code::GET, ["versions"]) => return Some((Code::CONTENT, self.versions.listing())),
@@ -689,7 +690,7 @@ impl Apply {
                         _ => None,
                     })
                     .collect();
-                if refusals.is_empty() && !confd.settled() {
+                if refusals.is_empty() && confd.awaits_answers() {
                     // Something changed while the processes checked (a source's
                     // values, a process that connected again).
                     let line = "an earlier configuration is still waiting for answers";
