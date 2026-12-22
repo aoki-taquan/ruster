@@ -529,8 +529,9 @@ pub enum DropReason {
     VlanUnknown = 223,
     /// The backend cannot take a tag off or put one on.
     VlanNoRoom = 224,
-    /// Decided in another VRF and leaving through an interface of the VRF that has
-    /// NAT or a firewall: dropped rather than let past them.
+    /// An IPv4 datagram decided in another VRF and leaving through an interface of
+    /// the default VRF while it has NAT (or its firewall cannot judge the datagram):
+    /// dropped rather than let past them. IPv6 is judged by the firewall instead.
     VrfLeakIntoServices = 225,
     /// IPv6 that would be forwarded within or into a VRF whose IPv6 forwarding is
     /// blocked ([`ForwardingSnapshot::with_ipv6_forwarding_blocked`]).

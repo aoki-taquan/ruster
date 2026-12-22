@@ -4,7 +4,7 @@
 # VRF's firewall, whose rules name only the default VRF's interfaces: what red looks
 # up in the default VRF and sends out of its interfaces is judged by those rules
 # (red's TCP passes, its ping does not), the replies pass by its state, and the
-# VRFs stay apart. The same holds for IPv6.
+# VRFs stay apart. Red's IPv6 goes the same way (blue has no IPv6).
 #
 #   red  (10.0.0.10, 2001:db8:a::10) -- [r-red  vrf red ]
 #   blue (10.0.0.10) -- [r-blue vrf blue]  router  [r-up default] -- shared (198.51.100.10, 2001:db8:f::10)

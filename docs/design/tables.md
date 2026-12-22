@@ -100,10 +100,12 @@ VRFをまたぐ転送には二つの方法がある。次の転送先の出力�
 宛先を別のVRFで引き直したいときはlookup-vrfを使う。どの経路を漏らすかはribdが決める
 （[`ce-processes.md`](ce-processes.md)）。
 
-VRFをまたぐ通信の扱いは次のとおり。細かい動作は必要な場面が出てから決める。
+VRFをまたぐ通信の扱いは次のとおり。firewallとNATはdefault VRFだけにある。
 
-- firewall: 受信した側のVRFのforwardのルールで判定する。
-- NAT: セッションは行きと戻りのVRFを両方覚える（例: 利用者のVRFからインターネット用のVRFへ出るときのNAPT）。
+- firewall: 別のVRFで引き直してdefault VRFのインターフェースから出る通信は、IPv4もIPv6も、default VRFの
+  ルールで判定する。ルールに書けるのはdefault VRFのインターフェースだけなので、別のVRFの通信に当たるのは
+  `ingress`の無いルール。戻りは、その通信の状態で通る。
+- NAT: default VRFにNATがあるとき、別のVRFからdefault VRFへ出るIPv4は落とす（変換しない）。
 - 片方向だけ漏らした設定は、`ruster`の検証で警告する。
 
 ## 近隣（`ruster-neighbor`）

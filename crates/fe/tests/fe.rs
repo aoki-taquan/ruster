@@ -1277,7 +1277,8 @@ fn ipv6_is_not_forwarded_while_the_firewall_is_on() {
 
 /// IPv6 that red leaks into the default VRF (red's `lookup-vrf`) is judged by the
 /// default VRF's firewall like the default VRF's own: what a rule accepts goes out
-/// and its replies come back, and what no rule accepts is dropped.
+/// and its replies come back, and what no rule accepts is dropped. The flow goes
+/// when red's lookup is removed.
 #[test]
 fn ipv6_leaked_into_the_default_vrf_is_judged_by_its_firewall() {
     let mut bench = Bench::new();
@@ -1433,6 +1434,24 @@ fn ipv6_leaked_into_the_default_vrf_is_judged_by_its_firewall() {
         ),
         None,
         "red's TCP, which no rule accepts, is dropped"
+    );
+
+    // Red's lookup into the default VRF is removed: the leaked flow goes with it.
+    assert_eq!(
+        bench.patch(
+            &mut routes,
+            &[Change::delete(Key::Route {
+                vrf: "red".into(),
+                prefix: ip6("::"),
+                len: 0,
+            })]
+        ),
+        Code::CHANGED
+    );
+    assert_eq!(
+        send(&mut bench, 1, reply("2001:db8:99::7", &udp_back, 17)),
+        None,
+        "the leaked flow is gone"
     );
 }
 
