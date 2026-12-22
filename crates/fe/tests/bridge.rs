@@ -639,3 +639,55 @@ fn an_mtu_its_port_cannot_carry_is_refused() {
     let to_wan = udp(IRB_MAC, H1, [192, 0, 2, 10], [203, 0, 113, 7]);
     assert_eq!(ports(&bench.send(P2, to_wan, 1)), vec![WAN]);
 }
+
+impl Bench {
+    /// Asks the FE about `changes` to the configuration's tables without making
+    /// them: the answer's code and text.
+    fn check_config(&mut self, changes: &[Change]) -> (Code, String) {
+        let token = self.config.check(changes).unwrap();
+        for _ in 0..1_000 {
+            self.fe.step(0);
+            for event in self.config.poll().1 {
+                if let Event::Response {
+                    token: t,
+                    code,
+                    payload,
+                } = event
+                {
+                    if t == token {
+                        return (code, String::from_utf8(payload).unwrap());
+                    }
+                }
+            }
+        }
+        panic!("no answer to the check");
+    }
+}
+
+/// Asked about a candidate, the FE says whether it would take it, with the reason
+/// it would give when sent it, and goes on with the tables it has.
+#[test]
+fn a_candidate_is_checked_without_being_used() {
+    let mut bench = Bench::new(300, &[]);
+    bench.fe.set_port_frames(vec![1514, 1514, 1514]);
+    let p1 = |mtu| iface_with_mtu("p1", [2, 0, 0, 0, 1, 1], mtu);
+    let (code, reason) = bench.check_config(&[p1(1501)]);
+    assert_eq!(code, Code::BAD_REQUEST);
+    assert_eq!(
+        reason,
+        "interface p1: mtu 1501 needs frames of 1515 bytes, but port p1 carries 1514"
+    );
+    // One it would take: not used either. p1 would carry 1000 bytes, and still
+    // carries 1500.
+    assert_eq!(
+        bench.check_config(&[p1(1000)]),
+        (Code::CONTENT, String::new())
+    );
+    let learn = udp(H2, H1, [192, 0, 2, 10], [192, 0, 2, 20]);
+    bench.send(P1, learn, 0);
+    let long = udp_of(1514, H1, H2, [192, 0, 2, 20], [192, 0, 2, 10]);
+    assert_eq!(bench.send(P2, long.clone(), 1), vec![(P1, long.clone())]);
+    // Sent for real it is used, and a change of routes after the checks is taken.
+    assert_eq!(bench.patch_config(&[p1(1000)]), Code::CHANGED);
+    assert_eq!(bench.send(P2, long, 2), vec![]);
+}
