@@ -6103,3 +6103,56 @@ fn the_firewall_s_counts_are_shown_while_it_has_rules() {
     assert_eq!(code, Code::CHANGED);
     assert_eq!(firewall(&mut bench).len(), 10);
 }
+
+/// On a link with a large MTU the router's own traffic is as large: a packet of
+/// the link's MTU reaches the kernel whole, and one the kernel writes goes out.
+#[test]
+fn the_router_s_own_traffic_is_as_large_as_its_largest_link_carries() {
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mut lan = iface("lan", LAN_MAC);
+    if let Some(Value::Interface { mtu, .. }) = &mut lan.value {
+        *mtu = 9000;
+    }
+    assert_eq!(bench.patch(&mut config, &[lan]), Code::CHANGED);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    let code = bench.patch(
+        &mut neighbors,
+        &[neighbor("lan", [192, 0, 2, 10], HOST_MAC)],
+    );
+    assert_eq!(code, Code::CHANGED);
+    let (fe_end, kernel) = UnixDatagram::pair().unwrap();
+    fe_end.set_nonblocking(true).unwrap();
+    kernel.set_nonblocking(true).unwrap();
+    bench.fe.attach_local("default", Box::new(fe_end));
+
+    // An IPv4 packet of `len` bytes from the LAN host to the router.
+    let to_router = |len: usize| {
+        let mut frame = udp_from_host([192, 0, 2, 1]);
+        frame.resize(14 + len, 0);
+        frame[14 + 2..14 + 4].copy_from_slice(&(len as u16).to_be_bytes());
+        frame[14 + 10..14 + 12].fill(0);
+        let checksum = ipv4_header_checksum(&frame[14..34]);
+        frame[14 + 10..14 + 12].copy_from_slice(&checksum.to_be_bytes());
+        frame[14 + 24..14 + 26].copy_from_slice(&((len - 20) as u16).to_be_bytes());
+        frame
+    };
+    let frame = to_router(9000);
+    bench.fe.io_mut().inject(IfId(0), frame.clone());
+    bench.fe.step(0);
+    let mut buf = vec![0_u8; 16_384];
+    let n = kernel.recv(&mut buf).expect("reached the kernel");
+    assert_eq!(&buf[..n], &frame[14..]);
+
+    // The kernel's packet of the same size goes out to the host.
+    bench.fe.io_mut().set_generated_max_frame(9014);
+    let mut reply = frame[14..].to_vec();
+    reply[12..16].copy_from_slice(&[192, 0, 2, 1]);
+    reply[16..20].copy_from_slice(&[192, 0, 2, 10]);
+    kernel.send(&reply).unwrap();
+    bench.fe.step(1);
+    let tx = bench.fe.io_mut().pop_tx().expect("sent out");
+    assert_eq!(tx.egress, IfId(0));
+    assert_eq!(tx.bytes.len(), 9014);
+    assert_eq!(&tx.bytes[14..], &reply[..]);
+}

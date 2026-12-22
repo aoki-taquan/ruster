@@ -201,3 +201,37 @@ fn with_nat_on_tap_interfaces_the_routes_leave_from_the_inside_address() {
         );
     }
 }
+
+/// The TAP device has its interface's MTU, and the VRF's TUN device that of the
+/// interface with the largest (1500 at least).
+#[test]
+fn the_kernel_devices_have_the_mtu_of_their_interfaces() {
+    let mut config = file::parse(&with(ROUTING)).unwrap();
+    let commands = |config: &ruster_confd::Config| -> Vec<String> {
+        ruster_confd::kernel::commands(config)
+            .iter()
+            .map(|args| args.join(" "))
+            .collect()
+    };
+    let has = |commands: &[String], expected: &str| {
+        assert!(
+            commands.iter().any(|c| c == expected),
+            "{expected}: {commands:#?}"
+        );
+    };
+    has(&commands(&config), "link set rt-default mtu 1500");
+    for interface in &mut config.interfaces {
+        if interface.name == "lan" {
+            interface.mtu = 9000;
+        }
+    }
+    let jumbo = commands(&config);
+    has(&jumbo, "link set rt-default mtu 9000");
+    has(
+        &jumbo,
+        "link set rp-lan address 02:00:00:00:00:01 mtu 9000 arp off addrgenmode none",
+    );
+    // The MTU is set before the device is brought up.
+    let at = |c: &str| jumbo.iter().position(|x| x == c).unwrap();
+    assert!(at("link set rt-default mtu 9000") < at("link set rt-default up"));
+}

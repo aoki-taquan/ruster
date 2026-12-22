@@ -881,8 +881,9 @@ fn make_arp_reply(frame: &mut [u8], mac: [u8; 6]) {
     frame[32..42].copy_from_slice(&asker);
 }
 
-/// The longest frame a flood copies out (an Ethernet frame with a 9216-byte payload).
-pub const FLOOD_FRAME_MAX: usize = 9_216 + 14;
+/// The longest frame a flood copies out (an Ethernet frame with a payload of the
+/// largest MTU).
+pub const FLOOD_FRAME_MAX: usize = crate::MAX_MTU as usize + 14;
 
 /// A flooded frame waiting to be sent out of the members of its bridge.
 pub struct FloodFrame {

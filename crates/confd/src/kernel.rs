@@ -97,6 +97,17 @@ pub fn commands(config: &Config) -> Vec<Vec<String>> {
             run(&["link", "set", &master, "up"]);
             run(&["link", "set", &tun, "master", &master]);
         }
+        // What the VRF's interface with the largest MTU carries reaches the router
+        // itself too (the FE gives its kernel interface the same MTU).
+        let mtu = config
+            .interfaces
+            .iter()
+            .filter(|i| i.enabled && i.vrf == *vrf)
+            .map(|i| i.mtu)
+            .max()
+            .map_or(ruster_config::MTU, |mtu| mtu.max(ruster_config::MTU))
+            .to_string();
+        run(&["link", "set", &tun, "mtu", &mtu]);
         run(&["link", "set", &tun, "up"]);
         for (address, len) in addresses {
             let with_len = format!("{address}/{len}");
@@ -166,8 +177,9 @@ pub fn commands(config: &Config) -> Vec<Vec<String>> {
             .map(|b| format!("{b:02x}"))
             .collect::<Vec<_>>()
             .join(":");
-        // The FE takes frames of up to 1514 bytes from a TAP device.
-        let mtu = interface.mtu.min(ruster_config::MTU).to_string();
+        // The routing daemons tell their neighbors this MTU (OSPF) or pad to it
+        // (IS-IS): it is the interface's.
+        let mtu = interface.mtu.to_string();
         run(&["tuntap", "add", "mode", "tap", "dev", &tap]);
         run(&[
             "link",

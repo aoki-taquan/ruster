@@ -819,7 +819,8 @@ fn v6(address: IpAddr) -> Option<[u8; 16]> {
 /// The name of the default VRF's kernel interface, for the firewall's rules.
 pub(crate) const KERNEL_INTERFACE: &str = "rt-default";
 
-/// The MTU of a kernel interface: that of the TUN devices confd makes.
+/// The least MTU of a kernel interface. It is that of the VRF's interface with the
+/// largest, when that is more: confd makes the TUN devices so.
 const KERNEL_MTU: u16 = 1500;
 
 /// The ids of the interfaces: the ports first, then the others, each where it was
@@ -1438,11 +1439,17 @@ pub(crate) fn build(
     // Each VRF's kernel interface.
     let mut kernel = Vec::with_capacity(order.len());
     for (at, vrf) in order.iter().enumerate() {
+        let largest = active
+            .values()
+            .filter(|(_, of)| of == vrf)
+            .filter_map(|&(id, _)| interfaces.iter().find(|i| i.id == id))
+            .map(|interface| interface.mtu)
+            .max();
         let id = ids.take(&format!("rt-{vrf}"))?;
         interfaces.push(Interface {
             id,
             mac: crate::kernel::interface_mac(at),
-            mtu: KERNEL_MTU,
+            mtu: largest.map_or(KERNEL_MTU, |mtu| mtu.max(KERNEL_MTU)),
         });
         kernel.push(id);
     }

@@ -338,7 +338,7 @@ TAPのデバイスを一つ置く。
 ```
 
 - 作るのはconfd（`--kernel`のとき、TUNと同じく。`crates/confd/src/kernel.rs`）。名前は`rp-<インターフェース名>`。
-  MACとMTUはそのインターフェースのもの（MTUは1500まで: FEがTAPから受けるフレームの大きさ）。ARPを切り
+  MACとMTUはそのインターフェースのもの。TUNのMTUは、そのVRFのインターフェースで一番大きいMTU（1500より小さくはしない）。ARPを切り
   （`NOARP`。kernelはARPもNDもDADもしない）、`addrgenmode none`でアドレスを自分で作らせず、`accept_ra`を0にして
   Router Solicitationも出させない。そのインターフェースのアドレスは、link-localも含めてTUNではなくTAPに付ける。
   link-localは同じMACから作るので、FEのポートのlink-localと同じになる。IS-ISもOSPFも動かさなくなった
