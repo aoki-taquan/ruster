@@ -106,6 +106,11 @@
 //!   router's (in the SID's VRF) is dropped, not delivered: its way to the kernel
 //!   follows the VRF of the interface it came in on.
 //! - A SID whose VRF the snapshot does not have drops its packets.
+//! - The forward firewall does not take what a SID unwraps as the answer to a flow
+//!   that left through a policy: it sees the unwrapped packet come in on the
+//!   interface below, and the flow went out of the policy's own interface. With a
+//!   firewall in the default VRF, the answers to what a policy of that VRF carries
+//!   need a rule of their own, for the interface below.
 //! - A packet unwrapped by End.DX4 or End.DX6 whose inner destination is the
 //!   router's (in the VRF of the SID's interface) is dropped, as for End.DT4 and
 //!   End.DT6. So is an inner Neighbor Discovery packet, for every behaviour that
