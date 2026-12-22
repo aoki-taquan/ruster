@@ -417,6 +417,78 @@ fn syn_synack_and_data_translate_bidirectionally_in_one_batch() {
     assert!(tcp_checksum_valid(&io.pop_tx().unwrap().bytes));
 }
 
+/// The MSS is lowered after NAT has written the addresses, the ports and the
+/// checksum it computed: the checksum that leaves covers both changes.
+#[test]
+fn the_mss_of_a_translated_syn_and_syn_ack_is_lowered_with_a_right_checksum() {
+    let (routes, interfaces, neighbors, bindings) = topology();
+    let clamps = [ruster_core::TcpMssClamp {
+        interface: WAN,
+        limit: ruster_core::TcpMssLimit::Fixed(1400),
+    }];
+    let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings)
+        .unwrap()
+        .with_tcp_mss(&clamps);
+    let config = config(&snapshot, 40_000, 40_010);
+    let mut mappings = [Nat44TcpMappingSlot::default(); 2];
+    let mut sessions = [Nat44TcpSessionSlot::default(); 4];
+    let mut nat = support::tcp_runtime(config, &mut mappings, &mut sessions);
+    // A NOP first, so the MSS lies across two of the checksum's words.
+    let options = [1, 2, 4, 5, 0xb4, 1, 1, 1];
+    let mut io = SimIo::new();
+    io.inject(
+        LAN,
+        tcp_frame(
+            HOST,
+            REMOTE1,
+            40_000,
+            443,
+            64,
+            0x4000,
+            0x02,
+            &options,
+            &[],
+            &[],
+        ),
+    );
+    io.inject(
+        WAN,
+        tcp_frame(
+            REMOTE1,
+            PUBLIC,
+            443,
+            40_000,
+            50,
+            0x4000,
+            0x12,
+            &options,
+            &[],
+            &[],
+        ),
+    );
+    let report = io
+        .run_nat44_tcp_once(
+            2,
+            &snapshot,
+            &config,
+            Some(&mut nat),
+            MonotonicMillis(0),
+            &mut NoTrace,
+        )
+        .unwrap();
+    assert_eq!((report.tx_requested, report.dropped), (2, 0));
+    let out = io.pop_tx().unwrap();
+    assert_eq!(out.egress, WAN);
+    assert_eq!(&out.bytes[26..30], &PUBLIC.octets());
+    assert_eq!(&out.bytes[54..62], &[1, 2, 4, 0x05, 0x78, 1, 1, 1]);
+    assert!(tcp_checksum_valid(&out.bytes));
+    let back = io.pop_tx().unwrap();
+    assert_eq!(back.egress, LAN);
+    assert_eq!(&back.bytes[30..34], &HOST.octets());
+    assert_eq!(&back.bytes[54..62], &[1, 2, 4, 0x05, 0x78, 1, 1, 1]);
+    assert!(tcp_checksum_valid(&back.bytes));
+}
+
 #[test]
 fn eim_reuses_mapping_but_filter_is_exact_remote_endpoint() {
     let (routes, interfaces, neighbors, bindings) = topology();
