@@ -28,8 +28,11 @@
 //! needs any more is removed.
 //!
 //! Limits: link-local addresses are not put on the TUN devices (a TAP device has its
-//! interface's); devices of a VRF that is removed stay. The configuration file keeps VRF names to 11 bytes, so the device
-//! names fit.
+//! interface's). The devices of a VRF no interface is in any more (`rt-<vrf>`,
+//! `vrf-<vrf>`) are removed, with their addresses and routes; the default VRF's
+//! stay. Nothing else in the namespace may have a name starting with `rt-`. The
+//! configuration file keeps VRF names to 11 bytes, so the device names
+//! fit.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -131,9 +134,14 @@ pub fn commands(config: &Config) -> Vec<Vec<String>> {
                     Some(inside) if Some(*address) == nat_outside => inside.clone(),
                     _ => address.to_string(),
                 };
-                run(&[
-                    "-4", "route", "replace", &prefix, "dev", &tun, "src", &source,
-                ]);
+                let mut args = vec!["-4", "route", "replace", &prefix, "dev", &tun];
+                // In the VRF's own table: in the main one the kernel refuses the
+                // source, which is no address of the default VRF.
+                if *vrf != DEFAULT_VRF {
+                    args.extend(["table", &table_id]);
+                }
+                args.extend(["src", &source]);
+                run(&args);
             }
         }
         for family in ["-4", "-6"] {
@@ -266,6 +274,39 @@ pub fn apply(config: &Config) -> Vec<String> {
             if name.starts_with(ruster_config::TAP_PREFIX) && !wanted_taps.contains(&name) {
                 if let Err(stderr) = ip(&["link", "del", &name]) {
                     errors.push(format!("ip link del {name}: {}", stderr.trim()));
+                }
+            }
+        }
+    }
+    // The devices of a VRF no interface is in any more, with their addresses and
+    // routes. The default VRF's stay.
+    let wanted_devices: Vec<&str> = commands
+        .iter()
+        .filter_map(|args| match words(args).as_slice() {
+            ["tuntap", "add", "mode", "tun", "dev", tun] => Some(*tun),
+            ["link", "add", master, "type", "vrf", ..] => Some(*master),
+            _ => None,
+        })
+        .collect();
+    let default_tun = format!("rt-{DEFAULT_VRF}");
+    if let Ok(devices) = std::fs::read_dir("/sys/class/net") {
+        for device in devices.flatten() {
+            let name = device.file_name().to_string_lossy().into_owned();
+            // A VRF device is confd's when the VRF has a TUN device: others (the
+            // one the ports are kept in) are not touched.
+            let Some(vrf) = name.strip_prefix("rt-") else {
+                continue;
+            };
+            if name == default_tun || wanted_devices.contains(&name.as_str()) {
+                continue;
+            }
+            let master = format!("vrf-{vrf}");
+            for gone in [name.as_str(), master.as_str()] {
+                if !std::path::Path::new("/sys/class/net").join(gone).exists() {
+                    continue;
+                }
+                if let Err(stderr) = ip(&["link", "del", gone]) {
+                    errors.push(format!("ip link del {gone}: {}", stderr.trim()));
                 }
             }
         }

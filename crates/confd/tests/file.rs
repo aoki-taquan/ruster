@@ -447,6 +447,9 @@ vrf = "red"
         "link set rt-red master vrf-red",
         "address replace 10.0.0.1/24 dev rt-red",
         "-4 route replace default dev rt-red table TABLE",
+        // In the VRF's table: the kernel refuses the source in the main one.
+        "-4 route replace 10.0.0.0/24 dev rt-red table TABLE src 10.0.0.1",
+        "-4 route replace 192.0.2.0/24 dev rt-default src 192.0.2.1",
     ] {
         let expected = expected.replace("TABLE", &ruster_confd::kernel::table("red").to_string());
         assert!(commands.contains(&expected), "{expected}: {commands:#?}");
