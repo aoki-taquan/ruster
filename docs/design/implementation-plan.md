@@ -116,6 +116,7 @@ FEとCEの基本:
 | VLAN | core `vlan.rs` | io-sim `vlan`。netns `vlan`、`vlan-nat`、`vrf-vlan` |
 | NAT44 | core `nat44.rs`、`nat44_ipv4_id.rs`、fe `nat.rs` | io-sim `nat44_*`、`nat_frag`、`nat_services`。fe `fe.rs`。netns `nat`、`vlan-nat`、`pppoe-nat` |
 | MAP-Eのポートの範囲 | core `port_set.rs`、confd `file.rs` | netns `map-e`、`map-e-pppoe`、`map-e-pd` |
+| ポートの転送（NATの固定の対応） | core `nat44_static.rs`、`nat44.rs`、fe `build.rs`、`nat.rs`、confd `file.rs`、`delegated.rs` | io-sim `nat44_udp`、`nat44_tcp`、`nat44_hairpin`、`nat44_icmpv4_errors`、`nat44_filtering`の固定の対応の試験。fe `fe.rs`。confd `file.rs`、`pppoe.rs`、`delegated.rs`。netns `nat`、`map-e` |
 | 状態を持つfirewall | core `firewall.rs`、`firewall6.rs` | io-sim `stateful_firewall`、`firewall_ipv6`。netns `firewall6`、`dslite-firewall6`、`vrf-firewall`、`nat` |
 | フラグメント | core `ipv4_fragmentation.rs` | io-sim `ipv4_fragmentation*`、`nat_frag`。netns `vlan`、`nat`、`pppoe`、`pppoe-nat`、`dslite` |
 | ICMPとICMPv6のエラー | core `icmpv4_error.rs`、`ipv6.rs` | io-sim `icmpv4_*`、`nat44_icmpv4_*`。netns `skeleton`、`vlan`、`vlan-nat` |
@@ -164,13 +165,12 @@ netnsの試験は29本で、全部をAF_XDPとAF_PACKETの両方で回す（`scr
 charterの「作るもの」のうち、まだ無いもの。次の順に作る。家庭や拠点の回線ですぐ要るものが先、
 形を決める必要があるものが後。
 
-1. ポートの転送（外から中のホストへ通す、静的なNATの対応）。
-2. 転送するTCPのMSSの書き換え。
-3. 運用で見るための数: firewallの数と、落とした理由ごとの数を`ruster show`に出す。
-4. ジャンボフレーム（1500を超えるMTU）。ブリッジの出口のメンバーのMTUを転送で確かめることも一緒に行う。
-5. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
-6. VRFごとのBGP。
-7. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
+1. 転送するTCPのMSSの書き換え。
+2. 運用で見るための数: firewallの数と、落とした理由ごとの数を`ruster show`に出す。
+3. ジャンボフレーム（1500を超えるMTU）。ブリッジの出口のメンバーのMTUを転送で確かめることも一緒に行う。
+4. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
+5. VRFごとのBGP。
+6. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
 
 FRRからFPMでSRv6の経路（`seg6local`と`seg6`のencap）を受けることは、charterに無く、作らない。
 
