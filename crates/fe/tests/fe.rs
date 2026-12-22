@@ -5716,3 +5716,44 @@ fn nat_mappings_that_cannot_work_are_refused() {
     ];
     assert_eq!(bench.patch(&mut config, &moved), Code::CHANGED);
 }
+
+/// A writer that starts over sends its rows again, without knowing which older
+/// ones the FE still holds: a mapping left from before that clashes with one sent
+/// now is left out, not a reason to refuse the change.
+#[test]
+fn a_nat_mapping_left_from_before_a_resync_yields_to_the_ones_sent_now() {
+    use ruster_proto::table::Protocol;
+    const HOST: [u8; 4] = [192, 0, 2, 10];
+    const WAN: [u8; 4] = [198, 51, 100, 2];
+    const OUTSIDE: [u8; 4] = [203, 0, 113, 99];
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    bench.patch(
+        &mut neighbors,
+        &[
+            neighbor("wan", GATEWAY, GATEWAY_MAC),
+            neighbor("lan", HOST, HOST_MAC),
+        ],
+    );
+    let first = nat_mapping(1, Protocol::Udp, (HOST, 5_353), 53);
+    let second = |index| nat_mapping(index, Protocol::Udp, (HOST, 5_354), 54);
+    let code = bench.patch(&mut config, &[nat(40_000, 40_009), first, second(2)]);
+    assert_eq!(code, Code::CHANGED);
+
+    // The list is now the second mapping alone, so it comes as the first row; the
+    // old second row is still there, with the same port and host.
+    config.resync_begin();
+    bench.settle(&mut [&mut config]);
+    assert_eq!(bench.patch(&mut config, &[second(1)]), Code::CHANGED);
+    let to = |port| from_wan(&udp_packet(OUTSIDE, WAN, (9_000, port)));
+    let tx = through(&mut bench, 1, to(54)).expect("forwarded");
+    assert_eq!(ports_of(&tx.bytes), (9_000, 5_354));
+    let gone = through(&mut bench, 1, to(53));
+    assert!(gone.is_none_or(|tx| tx.egress != IfId(0)), "replaced");
+    // Two rows sent now that clash are still refused.
+    assert_eq!(
+        bench.patch(&mut config, &[second(1), second(3)]),
+        Code::BAD_REQUEST
+    );
+}

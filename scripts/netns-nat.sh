@@ -261,10 +261,17 @@ echo "ok: the WAN host reaches the LAN host through the forwarded TCP port"
 seen=$(nsx "$lan" python3 -c "$ask" 8443) || fail "TCP from the LAN to the forwarded port"
 [[ "$seen" == 198.51.100.1 ]] || fail "the LAN host saw itself as $seen"
 echo "ok: the LAN reaches the forwarded port at the WAN address"
-# A forwarded port still needs the firewall's leave.
-if nsx "$wan" python3 -c "$ask" 8444 >/dev/null 2>&1; then
-  fail "a forwarded port passed the firewall without a rule"
-fi
+# A forwarded port still needs the firewall's leave: the SYN is dropped. (Were the
+# port not forwarded, the router's kernel would refuse the connection at once.)
+seen=$(nsx "$wan" python3 -c '
+import socket
+try:
+    socket.create_connection(("198.51.100.1", 8444), timeout=2); print("open")
+except socket.timeout:
+    print("dropped")
+except OSError:
+    print("refused")')
+[[ "$seen" == dropped ]] || fail "TCP to the forwarded port no rule accepts: $seen"
 echo "ok: the firewall still judges a forwarded port"
 
 nsx "$lan" python3 -c '
@@ -279,8 +286,12 @@ listening "$lan" u 5353
 seen=$(nsx "$wan" python3 -c '
 import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
-s.sendto(b"x", ("198.51.100.1", 5353))
-data, peer = s.recvfrom(100)
+for _ in range(3):
+    s.sendto(b"x", ("198.51.100.1", 5353))
+    try:
+        data, peer = s.recvfrom(100); break
+    except socket.timeout:
+        pass
 print(data.decode(), peer[0], peer[1])') || fail "UDP to the forwarded port"
 [[ "$seen" == "198.51.100.10 198.51.100.1 5353" ]] || fail "UDP through the forwarded port: $seen"
 echo "ok: UDP to the forwarded port is answered from it"
