@@ -60,8 +60,9 @@ const PACKET_TOO_BIG: u8 = 2;
 const TIME_EXCEEDED: u8 = 3;
 /// The largest ICMPv6 error, so that it fits the IPv6 minimum MTU (RFC 4443 2.4 (c)).
 const ERROR_MAX: usize = 1_280;
-/// The largest frame a [`ControlQueue`] slot holds: Ethernet with a 1500-byte payload.
-pub const CONTROL_FRAME_MAX: usize = ETHERNET_HEADER + 1_500;
+/// The largest frame a [`ControlQueue`] slot holds: Ethernet with a payload of the
+/// largest MTU.
+pub const CONTROL_FRAME_MAX: usize = ETHERNET_HEADER + crate::MAX_MTU as usize;
 
 /// One IPv6 route: packets to `prefix/len` leave through `egress`, to `next_hop` or,
 /// when it is `None`, to their destination on the link.

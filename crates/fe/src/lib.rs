@@ -148,9 +148,10 @@ const BRIDGE_MACS: usize = 8_192;
 const FLOOD_SLOTS: usize = 3 * RX_BUDGET;
 /// Slots of the MAC address table looked at for aged entries per step.
 const AGING_PER_STEP: usize = 256;
-/// The largest frame accepted from the punt socket (Ethernet with a 1500-byte payload
-/// and a VLAN tag, plus the punt header).
-const PUNT_MAX: usize = 1_522 + 300;
+/// The largest frame accepted from the punt socket, a TAP device or the kernel
+/// (Ethernet with a payload of the largest MTU and a VLAN tag, plus the punt
+/// header).
+const PUNT_MAX: usize = ruster_core::MAX_MTU as usize + 22 + 300;
 const ETHERNET_HEADER: usize = 14;
 const ETHERTYPE_ARP: [u8; 2] = [0x08, 0x06];
 const ETHERTYPE_IPV6: [u8; 2] = [0x86, 0xdd];

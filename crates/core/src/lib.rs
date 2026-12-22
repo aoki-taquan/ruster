@@ -47,6 +47,10 @@ mod time;
 mod tunnel;
 mod vlan;
 
+/// The largest MTU of an interface on a port. The buffers that hold whole frames
+/// (those for the control side, flooded copies) are made for it.
+pub const MAX_MTU: u16 = 9_216;
+
 pub use bridge::{
     BridgeConfig, BridgeCounters, BridgeDecision, BridgeLimits, Bridges, FloodFrame, Learned,
     MacEntry, MacTable, Proxy, ProxyHost, StaticMac, FLOOD_FRAME_MAX,
