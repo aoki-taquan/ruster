@@ -1645,6 +1645,11 @@ fn vrf_name(at: &str, vrf: &str) -> Result<(), String> {
             "{at}: vrf {vrf:?} must be at most {VRF_NAME_MAX} letters, digits or signs other than /"
         ));
     }
+    // The kernel's VRF device of that name, `vrf-ports`, is the one the FE's ports
+    // are kept in (`contrib/systemd/ruster-netns`).
+    if vrf == "ports" {
+        return Err(format!("{at}: a vrf is not named \"ports\""));
+    }
     Ok(())
 }
 
