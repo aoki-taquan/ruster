@@ -1566,8 +1566,8 @@ where
             eprintln!("ruster-fe: {error}");
             stuck = true;
         }
-        // Until a move succeeds the old firewall stays, bound to the old tables:
-        // core then drops what it would have checked.
+        // A firewall whose flows cannot move starts again with the new rules and
+        // no flows ([`firewall::Firewall::publish`]).
         // With the IPv6 tables, so that IPv6 flows whose route moved go, and with
         // every VRF's, so that flows leaked in from another VRF go when its
         // route changed.

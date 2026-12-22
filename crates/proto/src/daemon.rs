@@ -324,6 +324,9 @@ pub fn notify(state: &str) {
     let Ok(socket) = UnixDatagram::unbound() else {
         return;
     };
+    // A full queue at the service manager loses the message; it does not stop
+    // the daemon.
+    let _ = socket.set_nonblocking(true);
     let bytes = address.as_encoded_bytes();
     let _ = if let Some(name) = bytes.strip_prefix(b"@") {
         use std::os::linux::net::SocketAddrExt;
