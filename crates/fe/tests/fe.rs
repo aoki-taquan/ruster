@@ -6091,4 +6091,15 @@ fn the_firewall_s_counts_are_shown_while_it_has_rules() {
         Some(&1),
         "{drops:?}"
     );
+    // Without rules again the lines go; with rules again the counts go on.
+    let rule = Key::FirewallRule {
+        vrf: "default".into(),
+        id: 10,
+    };
+    let code = bench.patch(&mut config, &[Change::delete(rule)]);
+    assert_eq!(code, Code::CHANGED);
+    assert!(firewall(&mut bench).is_empty());
+    let code = bench.patch(&mut config, &[accept_udp_from_lan(10)]);
+    assert_eq!(code, Code::CHANGED);
+    assert_eq!(firewall(&mut bench).len(), 10);
 }

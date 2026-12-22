@@ -60,6 +60,11 @@ pub(crate) struct Firewall {
 }
 
 impl Firewall {
+    /// Whether the tables in use have firewall rules.
+    pub(crate) fn has_rules(&self) -> bool {
+        self.current.rules
+    }
+
     /// What the firewall counted since it was made (with the FE, or when the
     /// first rules came), and the flow states it holds and has room for.
     pub(crate) fn counts(&self) -> [(&'static str, u64); 10] {
