@@ -42,11 +42,11 @@ pub struct Server {
 }
 
 impl Server {
-    fn reload(&self) -> Result<(), String> {
+    fn reload(&self, until: std::time::Instant) -> Result<(), String> {
         let Some(control) = &self.control else {
             return Ok(());
         };
-        if !settings::reload(control)? {
+        if !settings::reload_until(control, until)? {
             eprintln!(
                 "ruster-kea: Kea is not running ({}); it reads the file when it starts",
                 control.display()
@@ -162,8 +162,14 @@ impl Bridge {
             written();
         }
         // Asked even when a file is the same: Kea may not have read it yet.
-        let reloaded =
-            wrote.and_then(|()| files.iter().try_for_each(|(server, _)| server.reload()));
+        // The servers share one limit, and putting the files back another.
+        let start = std::time::Instant::now();
+        let until = start + settings::RELOAD_LIMIT;
+        let reloaded = wrote.and_then(|()| {
+            files
+                .iter()
+                .try_for_each(|(server, _)| server.reload(until))
+        });
         // A file that could not be written, or that a Kea refused: every file before
         // is put back.
         if let Err(error) = reloaded {
@@ -177,7 +183,8 @@ impl Bridge {
             ];
             for (((server, _), before), empty) in files.iter().zip(&before).zip(&empty) {
                 let put_back = server.write(before.as_deref().unwrap_or(empty));
-                if let Err(again) = put_back.and_then(|()| server.reload()) {
+                let until = start + 2 * settings::RELOAD_LIMIT;
+                if let Err(again) = put_back.and_then(|()| server.reload(until)) {
                     eprintln!("ruster-kea: putting the file before back: {again}");
                 }
             }

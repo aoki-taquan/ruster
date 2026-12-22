@@ -71,8 +71,8 @@ pub struct Agent {
     clients: BTreeMap<(String, Ipv6Addr), ([u8; 6], u64)>,
     now_ms: u64,
     retry_at: u64,
-    /// The last error of binding that was logged.
-    bind_error: Option<String>,
+    /// The last error of binding each address that was logged.
+    bind_errors: BTreeMap<SocketAddr, String>,
     pub counters: Counters,
     buf: Vec<u8>,
     message: Vec<u8>,
@@ -92,7 +92,7 @@ impl Agent {
             clients: BTreeMap::new(),
             now_ms: 0,
             retry_at: 0,
-            bind_error: None,
+            bind_errors: BTreeMap::new(),
             counters: Counters::default(),
             buf: vec![0; MAX_MESSAGE],
             message: Vec::new(),
@@ -125,6 +125,7 @@ impl Agent {
             .collect();
         self.clients
             .retain(|(interface, _), _| served.contains(&interface.as_str()));
+        self.bind_errors.clear();
         self.retry_at = 0;
     }
 
@@ -173,16 +174,17 @@ impl Agent {
                     Ok(socket) => {
                         eprintln!("ruster-kea: relaying for {interface} from {at}");
                         *slot = Some(socket);
+                        self.bind_errors.remove(&at);
                         busy = true;
                     }
                     // Tried again later: the kernel may not have the address yet.
                     Err(error) if error.kind() == ErrorKind::AddrNotAvailable => {}
                     // Said once, not every second, while it stays the same.
                     Err(error) => {
-                        let text = format!("binding {at}: {error}");
-                        if self.bind_error.as_deref() != Some(&text) {
-                            eprintln!("ruster-kea: {text}");
-                            self.bind_error = Some(text);
+                        let text = error.to_string();
+                        if self.bind_errors.get(&at) != Some(&text) {
+                            eprintln!("ruster-kea: binding {at}: {text}");
+                            self.bind_errors.insert(at, text);
                         }
                     }
                 }
