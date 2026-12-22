@@ -88,9 +88,8 @@ rusterで何を作り、何を作らないかを決める文書です。作業�
 
 ## 今の段階
 
-2026-12-22より前に一覧にあったものは、2026-11-10にそろった。2026-12-22に足したもの（ジャンボフレーム、
-ポートの転送、MSSの書き換え、SRv6とfirewallの対、運用で見るための数、差分と候補の確認の拡充、VRFごとのBGP、
-外からのAPIと数の出し方）を作っている。順番は[`design/implementation-plan.md`](design/implementation-plan.md)に従う。
+一覧のうちまだ無いものと、それを作る順番は、[`design/implementation-plan.md`](design/implementation-plan.md)の
+「残り」にある。
 
 ## 作業を選ぶ基準
 
