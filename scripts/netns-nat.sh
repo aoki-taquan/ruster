@@ -261,6 +261,24 @@ grep -qE "^firewall denied-default [1-9]" <<<"$show" || fail "ruster show has no
 grep -qE "^firewall allowed-new [1-9]" <<<"$show" || fail "the firewall counted nothing it let through: $show"
 echo "ok: ruster show counts what the firewall dropped: $counted"
 
+# What NAT holds is counted, and `ruster diff` says what a file does to it:
+# nothing for a file that keeps the mappings, and why for one that ends them.
+ruster() { nsx "$router" "$bin/ruster" --run-dir "$run_dir" "$@"; }
+held=""
+for _ in $(seq 1 5); do
+  held=$(ruster show 2>/dev/null | grep -E "^nat (tcp|icmp)-mappings [1-9]" || true)
+  [[ -n "$held" ]] && break
+  sleep 1
+done
+[[ -n "$held" ]] || fail "ruster show does not count NAT's mappings: $(ruster show 2>&1 | grep '^nat ')"
+sed 's/^ports = "20000-20999"/ports = "21000-21999"/' "$work/router.toml" >"$work/other-ports.toml"
+out=$(ruster diff "$work/other-ports.toml" 2>&1) || fail "ruster diff: $out"
+grep -qE '^NAT: the TCP mappings end \([0-9]+ now\): the port range changes' <<<"$out" \
+  || fail "ruster diff does not say that the NAT mappings end: $out"
+out=$(ruster diff "$work/router.toml" 2>&1) || fail "ruster diff: $out"
+grep -q '^NAT' <<<"$out" && fail "ruster diff of the file in use says NAT changes: $out"
+echo "ok: ruster diff says which NAT mappings a file ends: $(tr '\n' ' ' <<<"$held")"
+
 # Port forwarding: the WAN host reaches the LAN host's port 2223 at the router's
 # port 8443, and the LAN host sees who it is.
 nsx "$lan" python3 -c '

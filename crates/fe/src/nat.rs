@@ -9,6 +9,10 @@
 //! needs new storage, and then the old one is not given back: a range is resized by
 //! hand, rarely.
 //!
+//! How many mappings the runtimes hold is shown with the FE's counts
+//! ([`Nat::counts`]), and a writer that asks about tables before it sends them is
+//! told which mappings would end ([`Publication::fate`]).
+//!
 //! The tables' static mappings (port forwarding, core's `nat44_static`) are put
 //! into the UDP and TCP runtimes with every change. When a mapping holds a port
 //! that is now forwarded, that protocol's mappings are flushed first, and a line
@@ -64,7 +68,7 @@ use ruster_core::{
     Nat44TcpPolicy, Nat44TcpRuntime, Nat44TcpSessionHostSlot, Nat44TcpSessionSlot,
     Nat44TcpSynHoldSlot, Nat44UdpConfig, Nat44UdpHashKey, Nat44UdpHostSlot, Nat44UdpIndexStorage,
     Nat44UdpMappingSlot, Nat44UdpPeerSlot, Nat44UdpPolicy, Nat44UdpRuntime, PortOwnerSlot,
-    Services, TraceSink,
+    Services, StateCarryConflict, TraceSink,
 };
 
 use crate::build;
@@ -166,6 +170,101 @@ impl Publication {
     fn ports(&self) -> usize {
         self.udp.ports().count()
     }
+
+    /// What taking `next` (`None`: tables without NAT) after `self` does to the
+    /// mappings, as lines for a person; `held` is how many there are now
+    /// ([`Nat::counts`]). Nothing when nothing of NAT changes. It says what
+    /// [`Nat::publish`] does, without the runtimes: whether a mapping holds a
+    /// port is not known here, so a newly forwarded port inside the port range is
+    /// said as a condition.
+    pub(crate) fn fate(&self, next: Option<&Self>, held: &[(&'static str, u64)]) -> String {
+        let held = |name: &str| {
+            held.iter()
+                .find(|(of, _)| *of == name)
+                .map_or(0, |(_, count)| *count)
+        };
+        let Some(next) = next else {
+            return format!(
+                "NAT is turned off: its mappings are not used any more \
+                 ({} UDP, {} TCP, {} ICMP now)\n",
+                held("udp-mappings"),
+                held("tcp-mappings"),
+                held("icmp-mappings"),
+            );
+        };
+        let resized = self.ports() != next.ports();
+        let ended = |conflict: Option<StateCarryConflict>| {
+            if resized {
+                Some("the port range changes")
+            } else {
+                conflict.map(why)
+            }
+        };
+        let forwarded = |now: &Nat44StaticMappings, then: &Nat44StaticMappings| {
+            let ports = next.udp.ports();
+            then.iter().map(|fixed| fixed.external_port).find(|port| {
+                !now.reserves(*port) && (0..ports.count()).any(|at| ports.port(at) == *port)
+            })
+        };
+        let now = (
+            self.udp.carry_identity(),
+            self.tcp.carry_identity(),
+            self.icmp.carry_identity(),
+        );
+        let then = (
+            next.udp.carry_identity(),
+            next.tcp.carry_identity(),
+            next.icmp.carry_identity(),
+        );
+        let rows = [
+            (
+                "UDP",
+                "udp-mappings",
+                ended(now.0.carry_conflict(then.0)),
+                forwarded(&self.udp_statics, &next.udp_statics),
+            ),
+            (
+                "TCP",
+                "tcp-mappings",
+                ended(now.1.carry_conflict(then.1)),
+                forwarded(&self.tcp_statics, &next.tcp_statics),
+            ),
+            (
+                "ICMP",
+                "icmp-mappings",
+                ended(now.2.carry_conflict(then.2)),
+                None,
+            ),
+        ];
+        let mut out = String::new();
+        for (protocol, count, ended, forwarded) in rows {
+            let count = held(count);
+            match (ended, forwarded) {
+                (Some(why), _) => out.push_str(&format!(
+                    "NAT: the {protocol} mappings end ({count} now): {why}\n"
+                )),
+                (None, Some(port)) => out.push_str(&format!(
+                    "NAT: the {protocol} mappings end ({count} now) if one of them holds \
+                     port {port}, which is forwarded\n"
+                )),
+                (None, None) => {}
+            }
+        }
+        out
+    }
+}
+
+/// Why core does not keep the mappings, for a person.
+fn why(conflict: StateCarryConflict) -> &'static str {
+    match conflict {
+        StateCarryConflict::Interfaces => "the inside or outside interface changes",
+        StateCarryConflict::PublicAddress => "the public address changes",
+        StateCarryConflict::PortRange => "the port range changes",
+        StateCarryConflict::Filtering => "the filtering changes",
+        StateCarryConflict::Timers => "a timeout changes",
+        StateCarryConflict::Quota => "a limit per host is added or lowered",
+        _ => "the new configuration does not keep them",
+    }
 }
 
 /// The NAT in use: its configurations and runtimes.
@@ -179,6 +278,23 @@ pub(crate) struct Nat {
 }
 
 impl Nat {
+    /// The mappings and TCP sessions held, expired ones not yet let go included;
+    /// nothing while NAT is off.
+    pub(crate) fn counts(&self) -> Option<[(&'static str, u64); 4]> {
+        let udp = self.udp.mappings().iter().filter(|m| m.is_occupied());
+        let tcp = self.tcp.mappings().iter().filter(|m| m.is_occupied());
+        let sessions = self.tcp.sessions().iter().filter(|s| s.is_occupied());
+        let icmp = self.icmp.mappings().iter().filter(|m| m.is_occupied());
+        self.on.then(|| {
+            [
+                ("udp-mappings", udp.count() as u64),
+                ("tcp-mappings", tcp.count() as u64),
+                ("tcp-sessions", sessions.count() as u64),
+                ("icmp-mappings", icmp.count() as u64),
+            ]
+        })
+    }
+
     /// Moves `nat` to `next` (`None` when the tables have no NAT). New storage
     /// is of `sizes`.
     pub(crate) fn publish(
