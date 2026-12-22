@@ -142,7 +142,7 @@ FEとCEの基本:
 | IS-ISとOSPFのTAP | fe `tap.rs`、confd `isis_ospf.rs`、frr `isis_ospf.rs`。default VRFだけ。broadcastとpoint-to-pointだけ。プロトコルはFRR | fe `tap.rs`の`the_ranges_end_where_the_standards_say`（LLCと長さの境目1500/0x0600、224.0.0.0/24、fe80::/10）。fe `tests/tap.rs`の4本。confd `tests/isis_ospf.rs`（NET、metric、cost、router IDの範囲）。frr `tests/conf.rs`の`isis_and_ospf_are_written_on_the_tap_devices`、`is_is_on_an_interface_without_ipv6_carries_ipv4_only_and_passive_forms_no_adjacency` | `isis`、`ospf`（v2とv3、point-to-pointとbroadcast） |
 | 再帰の次の転送先 | ribd `resolve.rs`。結果をBGPへは返さない（FRRのzebraが持つ） | ribd `resolve.rs`の試験（最長一致、自分自身やその下の経路で解決しない、loop、深さ、VRF、`an_ipv6_next_hop_is_resolved_the_same_way`、`several_next_hops_of_the_match_are_all_kept_in_order`）。ribd `tests/ribd.rs`の`a_gateway_route_is_resolved_and_follows_the_routes_it_goes_through` | `bgp`（multihopの近隣） |
 | 全体の設定（`ruster.toml`とlockの形） | config `lib.rs`、confd `file.rs`。lockはYANGのインスタンスではなくTOML。決まりは[`router-box.md`](router-box.md) | config `tests/lock.rs`（lockの形の読み戻し、全部のkeyが要る、別の版は断る）、`tests/resolve.rs`（既定値の埋め方）、`tests/secrets.rs` | 全部（`ruster apply`で設定を渡す） |
-| 版、差分、confirm、候補の確認 | confd `apply.rs`、`diff.rs`、`part.rs`。confirmの期限は分。persist-idとcancel-commitは無い。FE、ribd、neighdは候補の確認に加わらない | confd `tests/apply.rs`（版、rollback、断られたら前へ戻す、期限内のconfirm、期限後のconfirmは5.03、confdの起動し直し）、`tests/versions.rs`、`tests/diff.rs`（POSIXの`diff -u`の範囲）、`tests/part.rs`（一つでも候補を断れば誰にも送らない）、`tests/refused.rs` | `commit` |
+| 版、差分、confirm、候補の確認 | confd `apply.rs`、`diff.rs`、`part.rs`。confirmの期限は分。persist-idとcancel-commitは無い。候補の確認にはFE、neighd、ribdも加わる（`c/check`） | confd `tests/apply.rs`（版、rollback、断られたら前へ戻す、期限内のconfirm、期限後のconfirmは5.03、confdの起動し直し）、`tests/versions.rs`、`tests/diff.rs`（POSIXの`diff -u`の範囲）、`tests/part.rs`（一つでも候補を断れば誰にも送らない）、`tests/apply.rs`の`what_the_fe_refuses_when_asked_is_not_sent`、proto `tests/session.rs`の`a_check_answers_for_a_candidate_and_changes_nothing`、fe `tests/bridge.rs`の`a_candidate_is_checked_without_being_used`、`tests/refused.rs` | `commit` |
 | Unboundの橋渡し役 | unbound `lib.rs`。DNSはUnboundが行う | unbound `tests/unbound.rs`（access-controlは聞くプレフィックスだけ、上流の順、断られたら元のファイルへ戻す） | `dns`、`dhcpc`、`pppoed` |
 | Keaの橋渡し役とDHCPv4のリレー | kea `relay.rs`、`settings.rs`。giaddrが入っているものとoption 82が付いているものは捨てる。hopsの上限は4 | kea `tests/relay.rs`の`a_request_gets_giaddr_a_hop_and_the_circuit`（バイト単位。option 82はEndの直前）、`a_request_at_the_hops_threshold_is_relayed`、`requests_that_cannot_be_relayed_are_dropped`、`a_reply_goes_to_the_client_without_option_82`、`option_82_is_taken_out_of_a_reply_wherever_it_is`、`a_request_that_option_82_would_make_too_long_is_relayed_without_it`、`a_reply_is_broadcast_when_the_client_asks_or_has_no_address` | `dhcp` |
 | DHCPv6のリレー | kea `relay6.rs`、`settings6.rs`。他のリレーからのRelay-forwardは捨てる（hop-countは常に0） | kea `tests/relay6.rs`の`a_client_message_is_relayed_with_the_link_and_the_client`（Relay-forwardの型12、hop-count、link-address、peer-address、Interface-Id、option 79）、`every_client_message_type_is_relayed_unchanged`、`a_relay_reply_goes_to_the_client`、`every_server_to_client_type_is_passed_to_the_client`、`a_relay_reply_for_another_link_or_broken_is_dropped` | `dhcp6` |
@@ -168,7 +168,7 @@ netnsの試験は29本で、全部をAF_XDPとAF_PACKETの両方で回す（`scr
 charterの「作るもの」のうち、まだ無いもの。次の順に作る。家庭や拠点の回線ですぐ要るものが先、
 形を決める必要があるものが後。
 
-1. `ruster diff`に消えるNATの通信を出すことと、FE、ribd、neighdを候補の確認に加えること。
+1. `ruster diff`に消えるNATの通信を出すこと。
 2. VRFごとのBGP。
 3. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
 4. AF_XDPで3826を超えるMTU。UMEMの1区画（4096バイト）に入らないフレームを運ぶには、複数の区画に

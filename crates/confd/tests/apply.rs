@@ -79,6 +79,13 @@ impl Rig {
         rig
     }
 
+    /// The wait for the answers to a check runs out (a process that says nothing
+    /// does not answer the check either): what the CLI is answered then.
+    fn check_runs_out(&mut self) -> Vec<(Code, String)> {
+        self.now_ms += ANSWER_WAIT_MS;
+        self.answers()
+    }
+
     /// Runs everything until it is quiet and returns the CLI's answers.
     fn answers(&mut self) -> Vec<(Code, String)> {
         let mut out = Vec::new();
@@ -177,11 +184,12 @@ fn a_second_file_waits_and_a_silent_process_times_out() {
     let mut fe = std::mem::take(&mut rig.fe);
     rig.cli.post(&["config"], text(1400).as_bytes());
     rig.cli.post(&["config"], text(1280).as_bytes());
-    let answers = rig.answers();
+    assert!(rig.answers().is_empty());
+    let answers = rig.check_runs_out();
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0].0, Code::SERVICE_UNAVAILABLE);
 
-    rig.now_ms = ANSWER_WAIT_MS;
+    rig.now_ms += ANSWER_WAIT_MS;
     let answers = rig.answers();
     assert_eq!(answers[0].0, Code::GATEWAY_TIMEOUT, "{answers:?}");
     assert_eq!(rig.confd.config().interfaces[0].mtu, 1400, "it stays");
@@ -199,7 +207,8 @@ fn a_refusal_after_the_timeout_still_puts_the_configuration_before_back() {
     rig.check.refuse_mtu = Some(1400);
     rig.cli.post(&["config"], text(1400).as_bytes());
     assert!(rig.answers().is_empty());
-    rig.now_ms = ANSWER_WAIT_MS;
+    assert!(rig.check_runs_out().is_empty());
+    rig.now_ms += ANSWER_WAIT_MS;
     let answers = rig.answers();
     assert_eq!(answers[0].0, Code::GATEWAY_TIMEOUT, "{answers:?}");
 
@@ -224,6 +233,7 @@ fn a_process_that_reconnects_and_refuses_still_puts_the_configuration_before_bac
     let silent = std::mem::take(&mut rig.fe);
     rig.cli.post(&["config"], text(1400).as_bytes());
     assert!(rig.answers().is_empty());
+    assert!(rig.check_runs_out().is_empty());
     drop(silent);
     assert!(rig.answers().is_empty(), "waits for the FE to come back");
 
@@ -245,11 +255,12 @@ fn confd_stops_waiting_after_a_while() {
     let _silent = std::mem::take(&mut rig.fe);
     rig.cli.post(&["config"], text(1400).as_bytes());
     assert!(rig.answers().is_empty());
-    rig.now_ms = ANSWER_WAIT_MS;
+    assert!(rig.check_runs_out().is_empty());
+    rig.now_ms += ANSWER_WAIT_MS;
     let answers = rig.answers();
     assert_eq!(answers[0].0, Code::GATEWAY_TIMEOUT, "{answers:?}");
     assert_eq!(rig.apply.counters().gave_up, 0);
-    rig.now_ms = GIVE_UP_MS;
+    rig.now_ms += GIVE_UP_MS;
     assert!(rig.answers().is_empty());
     assert_eq!(rig.apply.counters().gave_up, 1);
     // The configuration in use is the latest version.
@@ -440,7 +451,8 @@ fn a_rollback_goes_like_a_new_file() {
     rig.check.refuse_mtu = None;
     rig.cli.post(&["config"], text(1300).as_bytes());
     rig.cli.post(&["rollback", "1"], b"");
-    let answers = rig.answers();
+    assert!(rig.answers().is_empty());
+    let answers = rig.check_runs_out();
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0].0, Code::SERVICE_UNAVAILABLE, "{answers:?}");
 }
@@ -487,6 +499,12 @@ fn a_diff_shows_the_changes_and_sends_nothing() {
         said.contains("routes offered to ribd:\nno change\n"),
         "{said}"
     );
+    // The FE was asked, and would take it; neighd and ribd do not run here.
+    assert!(said.contains("ruster-fe (tables):\ntakes it\n"), "{said}");
+    assert!(
+        said.contains("ruster-ribd (routes):\nnot connected"),
+        "{said}"
+    );
     // Nothing was sent or kept.
     assert_eq!(rig.mtu(), Some(1500));
     assert_eq!(rig.apply.versions().list().len(), 1);
@@ -495,14 +513,15 @@ fn a_diff_shows_the_changes_and_sends_nothing() {
     rig.cli.post(&["diff"], text(1500).as_bytes());
     rig.cli.post(&["diff"], b"[[interface]]\n");
     let answers = rig.answers();
-    assert_eq!(answers[0].1.matches("no change").count(), 3, "{answers:?}");
+    assert_eq!(answers[0].1.matches("no change").count(), 4, "{answers:?}");
     assert_eq!(answers[1].0, Code::BAD_REQUEST, "{answers:?}");
 
     // While a change waits for answers, the version is not what is in use.
     let _silent = std::mem::take(&mut rig.fe);
     rig.cli.post(&["config"], text(1300).as_bytes());
     rig.cli.post(&["diff"], text(1400).as_bytes());
-    let answers = rig.answers();
+    assert!(rig.answers().is_empty());
+    let answers = rig.check_runs_out();
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0].0, Code::SERVICE_UNAVAILABLE, "{answers:?}");
 }
@@ -629,19 +648,20 @@ fn a_process_that_never_answers_does_not_stop_going_back() {
     rig.cli
         .post(&["config", "confirm-within", "1"], text(1400).as_bytes());
     assert!(rig.answers().is_empty());
-    rig.now_ms = ANSWER_WAIT_MS;
+    assert!(rig.check_runs_out().is_empty());
+    rig.now_ms += ANSWER_WAIT_MS;
     let answers = rig.answers();
     assert_eq!(answers[0].0, Code::GATEWAY_TIMEOUT, "{answers:?}");
     assert!(
         answers[0].1.contains("waits 1 min for `ruster confirm`"),
         "{answers:?}"
     );
-    rig.now_ms = GIVE_UP_MS;
+    rig.now_ms += GIVE_UP_MS;
     rig.answers();
     assert_eq!(rig.apply.waiting().unwrap().version, 2);
 
     // At the deadline confd goes back all the same, and gives up waiting for the FE.
-    rig.now_ms = GIVE_UP_MS + MINUTE_MS;
+    rig.now_ms += MINUTE_MS;
     rig.answers();
     assert_eq!(rig.confd.config().interfaces[0].mtu, 1500);
     rig.now_ms += GIVE_UP_MS;
@@ -762,4 +782,93 @@ fn a_deadline_that_cannot_be_written_goes_back_at_once() {
     rig.answers();
     assert_eq!(rig.mtu(), Some(1500));
     assert!(rig.apply.waiting().is_none());
+}
+
+/// The FE is asked about a candidate before anything is sent: what it refuses is
+/// not sent to any process and makes no version, and `ruster diff` says so.
+#[test]
+fn what_the_fe_refuses_when_asked_is_not_sent() {
+    struct Asked {
+        refuse_mtu: u16,
+        patches: usize,
+    }
+    impl Hook for Asked {
+        fn check(&mut self, _next: &Store) -> Result<(), String> {
+            self.patches += 1;
+            Ok(())
+        }
+        fn check_candidate(
+            &mut self,
+            next: &Store,
+            _changed: &[(&Key, Option<&Value>)],
+        ) -> Result<String, String> {
+            let bad = next.iter().any(
+                |(_, value)| matches!(value, Value::Interface { mtu, .. } if *mtu == self.refuse_mtu),
+            );
+            if bad {
+                Err("the port does not carry it".into())
+            } else {
+                Ok("NAT: kept".into())
+            }
+        }
+        fn committed(&mut self, _store: &Store) {}
+    }
+    let mut rig = Rig::new();
+    let mut asked = Asked {
+        refuse_mtu: 1400,
+        patches: 0,
+    };
+    // Runs the rig with `asked` as the FE's owner until the CLI is answered.
+    let answers = |rig: &mut Rig, asked: &mut Asked| {
+        let mut out = Vec::new();
+        for _ in 0..200 {
+            rig.fe.step(asked);
+            rig.confd.step(rig.now_ms);
+            rig.apply
+                .step(&mut rig.confd, rig.now_ms, &mut |_| Vec::new());
+            for event in rig.cli.poll().1 {
+                if let Event::Response { code, payload, .. } = event {
+                    out.push((code, String::from_utf8(payload).unwrap()));
+                }
+            }
+        }
+        out
+    };
+    rig.cli.post(&["config"], text(1400).as_bytes());
+    let got = answers(&mut rig, &mut asked);
+    assert_eq!(got[0].0, Code::BAD_REQUEST, "{got:?}");
+    assert!(
+        got[0]
+            .1
+            .contains("ruster-fe (tables) refuses it: the port does not carry it"),
+        "{got:?}"
+    );
+    assert!(got[0].1.contains("nothing was sent"), "{got:?}");
+    assert_eq!(asked.patches, 0, "no change reached the FE");
+    assert_eq!(rig.mtu(), Some(1500));
+    assert_eq!(rig.apply.versions().list().len(), 1);
+    assert_eq!(rig.confd.config().interfaces[0].mtu, 1500);
+
+    // `ruster diff` shows the refusal, and for another candidate what the FE says.
+    rig.cli.post(&["diff"], text(1400).as_bytes());
+    rig.cli.post(&["diff"], text(1300).as_bytes());
+    let got = answers(&mut rig, &mut asked);
+    assert!(
+        got[0]
+            .1
+            .contains("ruster-fe (tables):\nrefuses it: the port does not carry it\n"),
+        "{got:?}"
+    );
+    assert!(
+        got[1].1.contains("ruster-fe (tables):\nNAT: kept\n"),
+        "{got:?}"
+    );
+    assert_eq!(asked.patches, 0);
+
+    // One it takes is sent as ever.
+    rig.cli.post(&["config"], text(1300).as_bytes());
+    let got = answers(&mut rig, &mut asked);
+    assert_eq!(got[0].0, Code::CHANGED, "{got:?}");
+    assert_eq!(rig.mtu(), Some(1300));
+    assert_eq!(asked.patches, 1);
 }

@@ -11,7 +11,11 @@
 //!    now (a PPPoE session, a delegated prefix), so they change as those do.
 //! 3. The routes confd offers ribd (static and connected), likewise. Which routes the
 //!    FE ends up with is ribd's choice among all its sources.
-//! 4. A section for each process that takes a part ([`crate::part`]): what it says
+//! 4. A section for the FE, neighd and ribd each: what it says to the tables the
+//!    file makes for it ([`crate::Confd::check_tables`]): "takes it", "no change"
+//!    when its tables stay as they are, the reason it would refuse them, or one of
+//!    the lines below.
+//! 5. A section for each process that takes a part ([`crate::part`]): what it says
 //!    taking its part would change (`ruster-unbound`, `ruster-kea`, `ruster-frr` and `ruster-bird`
 //!    diff the files they write; `ruster-pppoed`, `ruster-dhcpc` and neighd's RA
 //!    diff the settings and name what would start, start again or stop), "no

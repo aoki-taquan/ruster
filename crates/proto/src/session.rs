@@ -272,7 +272,8 @@ pub trait Hook {
     /// would give, or `Ok` with anything to tell the writer about them (empty: nothing
     /// to say). `next` and `changed` are as for [`Hook::check_patch`], but the
     /// tables stay as they were before whatever the answer: the owner must keep
-    /// nothing made from `next`.
+    /// nothing made from `next`. As it comes, it takes anything: an owner that
+    /// refuses tables in [`Hook::check`] or [`Hook::check_patch`] writes its own.
     fn check_candidate(
         &mut self,
         next: &Store,
