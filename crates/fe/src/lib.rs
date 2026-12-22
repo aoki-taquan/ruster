@@ -217,9 +217,10 @@ pub struct FeCounters {
     /// fragments could not be sent.
     pub fragments_sent: u64,
     pub fragmentation_dropped: u64,
-    /// ICMP errors and fragments for an interface that is not a port (a tunnel, a
-    /// PPPoE session, a VLAN sub-interface) that could not be sent after they were
-    /// counted.
+    /// ICMP errors and fragments that could not be sent: ICMPv4 errors and fragments
+    /// for an interface that is not a port (a tunnel, a PPPoE session, a VLAN
+    /// sub-interface), after they were counted as sent, and ICMPv6 errors for any
+    /// interface (those are not counted as sent).
     pub generated_dropped: u64,
     /// The bridges' counters added up (see [`ruster_core::BridgeCounters`]).
     pub bridge_learned: u64,
@@ -1759,7 +1760,8 @@ where
         if report.received == 0 && answered == 0 {
             return false;
         }
-        self.counters.batches += 1;
+        // Not a round that only answered held SYNs.
+        self.counters.batches += u64::from(report.received > 0);
         self.counters.forwarded += report.tx_requested as u64;
         self.counters.dropped += report.dropped as u64;
         self.counters.arp_to_control_dropped += trace.overflow;
@@ -1853,6 +1855,8 @@ where
             let (egress, bytes) = (error.ingress, error.bytes().to_vec());
             if self.send_generated(egress, &bytes) {
                 self.counters.icmp_errors_sent += 1;
+            } else {
+                self.counters.generated_dropped += 1;
             }
         }
         for index in 0..self.control.frames().len() {

@@ -559,7 +559,12 @@ where
     let neighbor_discovery =
         next_header == ICMPV6 && payload_len >= 1 && (133..=137).contains(&frame[ip + IPV6_HEADER]);
     if is_multicast(destination) || fib.is_local(destination) {
-        return if neighbor_discovery {
+        return if neighbor_discovery && snapshot.is_kernel_ingress(ingress) {
+            // The kernel's own (a Router Solicitation out of its interface for
+            // this VRF): no link is behind that interface, and neighd has none
+            // of that name.
+            Outcome::Drop(Ipv6DestinationNotForwarded)
+        } else if neighbor_discovery {
             trace.record(TraceEvent::Ipv6ToControl { ingress });
             Outcome::Control
         } else if is_multicast(destination) {
