@@ -433,7 +433,7 @@ fn a_next_csid_sid_is_a_route_of_its_block_and_csid() {
 }
 
 #[test]
-fn a_sid_interface_is_no_bridge_and_a_default_vrf_policy_holds_no_sid() {
+fn a_sid_interface_is_no_bridge() {
     // End.X out of a bridge member.
     let bridged = format!(
         "{INTERFACES}\n[[interface]]\nname = \"p2\"\nmac = \"02:00:00:00:01:03\"\n\n[[interface]]\nname = \"br0\"\nbridge = {{ members = [\"p2\"] }}\n{}",
@@ -441,10 +441,85 @@ fn a_sid_interface_is_no_bridge_and_a_default_vrf_policy_holds_no_sid() {
     );
     let error = parse(&bridged).unwrap_err();
     assert!(error.contains("bridge member"), "{error}");
-    // A default-VRF policy for fc00:1::/48: it holds the router's SIDs.
-    let policy = format!(
-        "{INTERFACES}{GOOD}\n[[srv6.policy]]\nprefix = \"fc00:1::/48\"\nsegments = [\"fc00:2::1\"]\n"
+}
+
+fn with_policy(prefix: &str, segments: &str, more: &str) -> Result<Config, String> {
+    parse(&format!(
+        "{INTERFACES}{GOOD}\n[[srv6.policy]]\nprefix = \"{prefix}\"\nsegments = [{segments}]\n{more}"
+    ))
+}
+
+#[test]
+fn a_default_vrf_policy_may_hold_sids_but_is_not_inside_a_next_csid_sid() {
+    // The SIDs are matched before the routes: a policy over them is taken. So is
+    // one over its own first segment (a longer route may come later).
+    with_policy("fc00:1::/48", "\"fc00:2::1\"", "").unwrap();
+    with_policy("::/0", "\"fc00:2::1\"", "").unwrap();
+    // A policy inside a NEXT-CSID SID's prefix would never be reached.
+    let csid = GOOD.replacen(
+        "sid = \"fc00:1::1\"\nbehavior = \"End\"\n",
+        "sid = \"fc00:1::\"\nbehavior = \"End\"\nflavors = [\"NEXT-CSID\"]\ncsid-structure = [32, 16]\n",
+        1,
     );
-    let error = parse(&policy).unwrap_err();
-    assert!(error.contains("holds the SID"), "{error}");
+    let error = parse(&format!(
+        "{INTERFACES}{csid}\n[[srv6.policy]]\nprefix = \"fc00:1:0:5::/64\"\nsegments = [\"fc00:2::1\"]\n"
+    ))
+    .unwrap_err();
+    assert!(error.contains("inside the NEXT-CSID SID"), "{error}");
+}
+
+#[test]
+fn segments_and_next_hops_are_not_the_router_s_own() {
+    for own in ["2001:db8::1", "fc00:1::1"] {
+        let error = with_policy("fc00:9::/32", &format!("\"{own}\""), "").unwrap_err();
+        assert!(error.contains("of the router's own"), "{error}");
+    }
+    const DT4: &str = "behavior = \"End.DT4\"\nvrf = \"red\"";
+    for (from, to, says) in [
+        (
+            "next-hop = \"fe80::2\"",
+            "next-hop = \"2001:db8::1\"",
+            "address of the router's",
+        ),
+        (
+            DT4,
+            "behavior = \"End.DX4\"\ninterface = \"lan\"\nnext-hop = \"192.168.0.1\"",
+            "not the router's",
+        ),
+        (
+            DT4,
+            "behavior = \"End.DX4\"\ninterface = \"lan\"\nnext-hop = \"255.255.255.255\"",
+            "unicast IPv4",
+        ),
+        (
+            DT4,
+            "behavior = \"End.DX4\"\ninterface = \"lan\"\nnext-hop = \"0.1.2.3\"",
+            "unicast IPv4",
+        ),
+        (
+            DT4,
+            "behavior = \"End.DT4\"\nvrf = \"red\"\nflavors = [\"NEXT-CSID\"]",
+            "only End and End.X take flavors",
+        ),
+    ] {
+        assert!(GOOD.contains(from), "{from}");
+        let error = parse(&format!("{INTERFACES}{}", GOOD.replacen(from, to, 1))).unwrap_err();
+        assert!(error.contains(says), "{says}: {error}");
+    }
+    let good = GOOD.replacen(
+        DT4,
+        "behavior = \"End.DX4\"\ninterface = \"lan\"\nnext-hop = \"192.168.0.2\"",
+        1,
+    );
+    parse(&format!("{INTERFACES}{good}")).unwrap();
+    // A link-local next hop is a neighbor's, whatever the router has elsewhere.
+    let linked = INTERFACES.replacen(
+        "ipv4 = \"192.168.0.1/24\"",
+        "ipv4 = \"192.168.0.1/24\"\nipv6 = [\"fe80::2/64\"]",
+        1,
+    );
+    parse(&format!("{linked}{GOOD}")).unwrap();
+    let named = INTERFACES.replacen("name = \"wan\"", "name = \"srv6 x\"", 1);
+    let error = parse(&named).unwrap_err();
+    assert!(error.contains("does not start with"), "{error}");
 }

@@ -2431,6 +2431,7 @@ mod tests {
         let key = route_key(rng);
         let v6 = matches!(&key, Key::Route { prefix, .. } if prefix.is_ipv6());
         let default = matches!(&key, Key::Route { vrf, .. } if vrf == DEFAULT_VRF);
+        let sized = !matches!(&key, Key::Route { len: 0, .. });
         let hop = |rng: &mut Rng| NextHop {
             // "gone" is no interface; "p1" is at times disabled.
             interface: rng.pick(&["p0", "p1", "p2", "gone"]).into(),
@@ -2460,7 +2461,7 @@ mod tests {
                 segments: vec![rng.pick(&["fc00:1::", "fc00:2::"]).parse().unwrap()],
                 reduced: false,
             }),
-            _ if v6 && default => RouteAction::Srv6Local(table::Srv6Local::End {
+            _ if v6 && default && sized => RouteAction::Srv6Local(table::Srv6Local::End {
                 flavors: table::Srv6Flavors::default(),
             }),
             _ => RouteAction::Discard,

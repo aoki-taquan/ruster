@@ -1073,6 +1073,10 @@ impl Change {
                         if !prefix.is_ipv6() || vrf != DEFAULT_VRF {
                             return Err(ModelError::Invalid("SRv6 SID (IPv6, default VRF)"));
                         }
+                        // A SID of no bits would take every IPv6 packet.
+                        if *len == 0 {
+                            return Err(ModelError::Invalid("SRv6 SID (length 0)"));
+                        }
                         // A NEXT-CSID SID is its block and its CSID (RFC 9800 4.1).
                         if let Srv6Local::End { flavors } | Srv6Local::EndX { flavors, .. } = local
                         {
@@ -1084,6 +1088,17 @@ impl Change {
                                     return Err(ModelError::Invalid("NEXT-CSID lengths"));
                                 }
                             }
+                        }
+                        let neighbor = match local {
+                            Srv6Local::EndX { next_hop, .. }
+                            | Srv6Local::EndDx6 { next_hop, .. } => Some(IpAddr::V6(*next_hop)),
+                            Srv6Local::EndDx4 { next_hop, .. } => Some(IpAddr::V4(*next_hop)),
+                            _ => None,
+                        };
+                        if neighbor.is_some_and(|a| {
+                            a.is_unspecified() || a.is_multicast() || a.is_loopback()
+                        }) {
+                            return Err(ModelError::Invalid("SRv6 next hop"));
                         }
                         match local {
                             Srv6Local::End { .. } => {}

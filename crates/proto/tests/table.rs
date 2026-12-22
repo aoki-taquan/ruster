@@ -1696,6 +1696,33 @@ fn srv6_sids_and_policies_round_trip_and_are_checked() {
     assert!(entry_line(&good[1].key, good[1].value.as_ref().unwrap())
         .unwrap()
         .contains("End.X"));
+    // A next hop is a neighbor's address, and a SID has bits.
+    for bad in [
+        sid(Srv6Local::EndX {
+            interface: "wan".into(),
+            next_hop: v6("ff02::1"),
+            flavors: Default::default(),
+        }),
+        sid(Srv6Local::EndDx6 {
+            interface: "lan".into(),
+            next_hop: v6("::"),
+        }),
+        sid(Srv6Local::EndDx4 {
+            interface: "lan".into(),
+            next_hop: "224.0.0.1".parse().unwrap(),
+        }),
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+    let mut every = sid(Srv6Local::End {
+        flavors: Default::default(),
+    });
+    every.key = Key::Route {
+        vrf: DEFAULT_VRF.into(),
+        prefix: ip6("::"),
+        len: 0,
+    };
+    assert!(every.validate().is_err());
     // The flavors are named as RFC 8986 section 10.2 does.
     let names: Vec<String> = good
         .iter()
