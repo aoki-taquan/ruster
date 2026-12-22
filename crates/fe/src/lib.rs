@@ -2899,6 +2899,19 @@ impl Hook for Builder {
         self.rebuild(next, Some(changed))
     }
 
+    /// Builds the tables for `next` as [`Builder::rebuild`] does and lets them go:
+    /// what the worker uses, and what is kept for the next build, stay as they are.
+    /// Every route is read, whatever the change.
+    fn check_candidate(
+        &mut self,
+        next: &Store,
+        _changed: &[(&Key, Option<&Value>)],
+    ) -> Result<String, String> {
+        let (built, _) = build::build(&self.ports, next, &self.names, None)?;
+        self.publications(&built, self.generation + 1)?;
+        Ok(String::new())
+    }
+
     fn committed(&mut self, _store: &Store) {}
 }
 
@@ -2917,8 +2930,22 @@ impl Builder {
         // reads the routes again.
         let kept = self.routes.take().zip(changed);
         let (built, routes) = build::build(&self.ports, next, &self.names, kept)?;
-        self.fits_the_ports(&built)?;
+        let (publication, nat) = self.publications(&built, self.generation + 1)?;
         self.generation += 1;
+        self.built = Some((built, publication, nat));
+        self.routes = Some(routes);
+        Ok(())
+    }
+
+    /// What goes to the worker with `built`: its firewall, of generation
+    /// `generation`, and its NAT. An error when the ports do not carry its
+    /// interfaces, or core refuses either.
+    fn publications(
+        &self,
+        built: &build::Built,
+        generation: u64,
+    ) -> Result<(firewall::Publication, Option<nat::Publication>), String> {
+        self.fits_the_ports(built)?;
         let default = built.vrfs.first().ok_or("no default VRF")?;
         let publication = firewall::Publication::new(
             &default.owner.snapshot(),
@@ -2926,15 +2953,13 @@ impl Builder {
             built.firewall_on,
             built.firewall_filtering,
             built.firewall_interfaces,
-            self.generation,
+            generation,
         )?;
         let nat = built
             .nat
             .map(|nat| nat::Publication::new(&default.owner.snapshot(), nat))
             .transpose()?;
-        self.built = Some((built, publication, nat));
-        self.routes = Some(routes);
-        Ok(())
+        Ok((publication, nat))
     }
 
     /// Refuses tables with an enabled port, or a VLAN sub-interface of one, whose
