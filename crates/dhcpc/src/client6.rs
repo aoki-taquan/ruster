@@ -412,7 +412,20 @@ impl Client {
                 } else {
                     reply.ia_na.is_none()
                 };
+                // The address is gone at the server while the prefix is good: the
+                // prefix is taken, and both are asked for with a Request (section
+                // 18.2.10.1), so that the address comes back.
+                let address_lost = self.want.address
+                    && self.want.prefix
+                    && reply.ia_na.as_ref().map(|ia| ia.status) == Some(status::NO_BINDING);
                 match self.lease_of(&reply) {
+                    Some(lease) if address_lost => {
+                        self.bind(now, lease.clone(), out);
+                        self.offer = Some(lease);
+                        self.state = State::Requesting;
+                        self.begin(now, REQUEST, false);
+                        self.send(now, REQUEST, None, out);
+                    }
                     Some(lease) => self.bind(now, lease, out),
                     None if missing => {}
                     None if no_binding => {

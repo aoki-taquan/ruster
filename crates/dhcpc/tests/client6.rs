@@ -52,6 +52,8 @@ struct Server {
     preferred: u32,
     valid: u32,
     ia_status: Option<u16>,
+    /// The status of the IA_NA alone.
+    na_status: Option<u16>,
 }
 
 const SERVER: Server = Server {
@@ -60,6 +62,7 @@ const SERVER: Server = Server {
     preferred: 3600,
     valid: 7200,
     ia_status: None,
+    na_status: None,
 };
 
 fn reply(kind: u8, to: &[u8], server: &Server) -> Vec<u8> {
@@ -76,7 +79,10 @@ fn reply(kind: u8, to: &[u8], server: &Server) -> Vec<u8> {
         let mut value = IAID.to_be_bytes().to_vec();
         value.extend_from_slice(&server.t1.to_be_bytes());
         value.extend_from_slice(&server.t2.to_be_bytes());
-        match server.ia_status {
+        let status = server
+            .ia_status
+            .or(server.na_status.filter(|_| held_code == 5));
+        match status {
             Some(code) => put(&mut value, 13, &code.to_be_bytes()),
             None => put(&mut value, held_code, &held),
         }
@@ -292,6 +298,42 @@ fn a_reply_to_a_renew_extends_or_ends_the_lease() {
     let mut done = Output::default();
     client.receive(at, &reply(kind::REPLY, &out.sends[0], &gone), &mut done);
     assert_eq!(done.events, [Event::Lost]);
+}
+
+/// At a renewal the server no longer has the address but still has the prefix:
+/// the prefix stays, and both are asked for again so that the address comes back.
+#[test]
+fn an_address_lost_at_the_server_is_asked_for_again() {
+    let (mut client, _) = bound(BOTH, &SERVER);
+    let (at, out) = fire(&mut client);
+    let no_address = Server {
+        na_status: Some(status::NO_BINDING),
+        ..SERVER
+    };
+    let mut done = Output::default();
+    client.receive(
+        at,
+        &reply(kind::REPLY, &out.sends[0], &no_address),
+        &mut done,
+    );
+    let [Event::Bound(lease)] = &done.events[..] else {
+        panic!("{:?}", done.events);
+    };
+    assert!(lease.address.is_none() && lease.prefix.is_some());
+    assert_eq!(client.state(), State::Requesting);
+    assert_eq!(done.sends[0][0], kind::REQUEST);
+    // The server gives both again.
+    let mut again = Output::default();
+    client.receive(
+        at + 10,
+        &reply(kind::REPLY, &done.sends[0], &SERVER),
+        &mut again,
+    );
+    let [Event::Bound(lease)] = &again.events[..] else {
+        panic!("{:?}", again.events);
+    };
+    assert!(lease.address.is_some() && lease.prefix.is_some());
+    assert_eq!(client.state(), State::Bound);
 }
 
 #[test]
@@ -554,6 +596,7 @@ fn renews_and_rebinds_are_sent_again_with_their_timeouts() {
         preferred: 30_000,
         valid: 40_000,
         ia_status: None,
+        na_status: None,
     };
     let (mut client, bound_at) = bound(PD, &long);
     let (at, out) = fire(&mut client);
