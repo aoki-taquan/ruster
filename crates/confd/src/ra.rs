@@ -107,6 +107,10 @@ fn one(entry: &Ra, interfaces: &[InterfaceConfig]) -> Result<(), String> {
     if !entry.dns.is_empty() && entry.dns_lifetime < max {
         return Err(format!("{at}: dns-lifetime must be at least max-interval"));
     }
+    if (1..entry.prefix_from.len()).any(|i| entry.prefix_from[..i].contains(&entry.prefix_from[i]))
+    {
+        return Err(format!("{at}: prefix-from names a source twice"));
+    }
     // The delegated /64 confd adds at run time is the interface's ipv6-from.
     for source in &entry.prefix_from {
         if interface.ipv6_from.as_ref().map(|(s, _)| s) != Some(source) {
@@ -115,7 +119,8 @@ fn one(entry: &Ra, interfaces: &[InterfaceConfig]) -> Result<(), String> {
             ));
         }
     }
-    if entry.prefix.len() > PREFIX_MAX {
+    // Each source adds one prefix at run time.
+    if entry.prefix.len() + entry.prefix_from.len() > PREFIX_MAX {
         return Err(format!("{at}: give at most {PREFIX_MAX} prefixes"));
     }
     let mut seen = BTreeSet::new();

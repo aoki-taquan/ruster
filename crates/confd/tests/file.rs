@@ -1125,6 +1125,10 @@ fn the_dhcp_section_is_kept_and_checked() {
             "punt-rate",
         ),
         (
+            "pool = \"192.0.2.10-192.0.2.20\"\npunt-rate = 100001",
+            "punt-rate",
+        ),
+        (
             "pool = \"192.0.2.10-192.0.2.20\"\npunt-burst = 100001",
             "punt-burst",
         ),

@@ -38,7 +38,13 @@ fn dns(source: &str, servers: Vec<IpAddr>) -> Change {
         source: source.to_owned(),
     };
     let mut unique: Vec<IpAddr> = Vec::new();
-    for server in servers.into_iter().filter(|&a| usable(a)) {
+    // A link-local server says nothing of its link, and an IPv4-mapped address is
+    // no server's: the resolver cannot ask either.
+    let asked = |a: &IpAddr| match a {
+        IpAddr::V4(_) => true,
+        IpAddr::V6(a) => !a.is_unicast_link_local() && a.to_ipv4_mapped().is_none(),
+    };
+    for server in servers.into_iter().filter(|a| usable(*a) && asked(a)) {
         if !unique.contains(&server) && unique.len() < SOURCE_DNS_MAX {
             unique.push(server);
         }

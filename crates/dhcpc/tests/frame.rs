@@ -187,6 +187,21 @@ fn a_dhcpv6_lease_gives_the_prefix_and_a_route_via_the_server() {
         .iter()
         .all(|c| c.value.is_none()));
     assert!(changes[2].value.is_none(), "no DNS servers");
+    // Of the servers, those the resolver can ask: not a link-local one, nor an
+    // IPv4-mapped address.
+    let servers = client6::Lease {
+        dns: ["fe80::53", "::ffff:192.0.2.53", "2001:db8::53"]
+            .map(|a| a.parse().unwrap())
+            .to_vec(),
+        ..lease.clone()
+    };
+    assert_eq!(
+        values6("dhcp6-wan", Some(&servers))[2].value,
+        Some(Value::SourceDns {
+            servers: vec!["2001:db8::53".parse().unwrap()],
+            lifetime: LIFETIME
+        })
+    );
     for change in &changes {
         change.validate().unwrap();
         assert!(matches!(
