@@ -768,6 +768,9 @@ pub struct Srv6Encap {
     pub reduced: bool,
 }
 
+/// The most gateways one route names (as many as the paths ruster-frr takes).
+pub const GATEWAYS_MAX: usize = 64;
+
 /// The most segments one SR policy holds.
 pub const SRV6_SEGMENTS_MAX: usize = 8;
 
@@ -1385,6 +1388,15 @@ impl Change {
                         };
                         if gateways.iter().any(|a| a.is_ipv4() != prefix.is_ipv4()) {
                             return Err(ModelError::Invalid("next hop address family"));
+                        }
+                        if gateways.len() > GATEWAYS_MAX {
+                            return Err(ModelError::Invalid("number of gateways"));
+                        }
+                        if gateways
+                            .iter()
+                            .any(|a| a.is_unspecified() || a.is_multicast() || a.is_loopback())
+                        {
+                            return Err(ModelError::Invalid("gateway address"));
                         }
                         // A link-local address says nothing of its link.
                         if gateways

@@ -209,7 +209,9 @@ impl Routes {
                         // ribd resolves these through its own routes; a link-local
                         // gateway says nothing of its link there.
                         for &(g, _) in &usable {
-                            if !is_link_local(g) && !only.contains(&g) {
+                            // Nor is an address of no host a gateway ribd takes.
+                            let host = !g.is_unspecified() && !g.is_multicast() && !g.is_loopback();
+                            if host && !is_link_local(g) && !only.contains(&g) {
                                 only.push(g);
                             }
                         }
@@ -280,7 +282,10 @@ impl Routes {
         };
         match held {
             Some(held) => {
-                if !self.held.contains_key(&at) && self.held.len() >= ROUTES_MAX {
+                // Those zebra has not sent again since it connected are on their way
+                // out: they do not count against the routes it sends now.
+                if !self.held.contains_key(&at) && self.held.len() - self.stale.len() >= ROUTES_MAX
+                {
                     self.passed_over += 1;
                     return None;
                 }

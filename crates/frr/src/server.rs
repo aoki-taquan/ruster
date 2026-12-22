@@ -296,8 +296,11 @@ pub fn owner_in(table: &str, peer: SocketAddr, local: SocketAddr) -> Option<u32>
     let (peer, local) = (hex(peer)?, hex(local)?);
     table.lines().skip(1).find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        (fields.get(1) == Some(&peer.as_str()) && fields.get(2) == Some(&local.as_str()))
-            .then(|| fields.get(7)?.parse().ok())
-            .flatten()
+        // An established connection (state 01): one being closed has no owner.
+        (fields.get(1) == Some(&peer.as_str())
+            && fields.get(2) == Some(&local.as_str())
+            && fields.get(3) == Some(&"01"))
+        .then(|| fields.get(7)?.parse().ok())
+        .flatten()
     })
 }

@@ -183,7 +183,9 @@ fn is_net(net: &str) -> bool {
         return false;
     };
     let area_octets: usize = area.iter().map(|g| g.len() / 2).sum();
+    // A system ID of zeros names no router.
     *nsel == "00"
+        && [a, b, c].iter().any(|g| g.bytes().any(|b| b != b'0'))
         && [a, b, c].iter().all(|g| g.len() == 4 && hex(g))
         && !area.is_empty()
         && area.iter().all(|g| matches!(g.len(), 2 | 4) && hex(g))
@@ -273,6 +275,7 @@ mod tests {
             "49.0001.0002.0003.0004.0005.0006.0007.1921.6800.1001.00"
         ));
         assert!(!is_net("49.0001.1921.6800.1001.01"), "NSEL 00 only");
+        assert!(!is_net("49.0001.0000.0000.0000.00"), "no system ID");
         assert!(!is_net("49.0001.1921.6800.1001"));
         assert!(!is_net("4.0001.1921.6800.1001.00"));
         assert!(!is_net("49.000g.1921.6800.1001.00"));
