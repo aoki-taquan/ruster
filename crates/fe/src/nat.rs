@@ -9,6 +9,11 @@
 //! needs new storage, and then the old one is not given back: a range is resized by
 //! hand, rarely.
 //!
+//! The tables' static mappings (port forwarding, core's `nat44_static`) are put
+//! into the UDP and TCP runtimes with every change. When a mapping holds a port
+//! that is now forwarded, that protocol's mappings are flushed first, and a line
+//! in the log says so.
+//!
 //! # Standards
 //!
 //! - RFC 4787 (UDP), RFC 5382 (TCP) and RFC 5508 (ICMP queries and errors), as
@@ -26,7 +31,7 @@
 //! Deviations:
 //!
 //! - UDP and TCP to the public address on a port outside the pool are the router's
-//!   own and are not translated. The pool must therefore not overlap the ports the
+//!   own and are not translated, unless a static mapping forwards the port. The pool must therefore not overlap the ports the
 //!   router's kernel picks for its own connections, or their replies are taken for
 //!   NAT's.
 //! - The per-host limits are off unless the tables set them: then one inside host
@@ -54,11 +59,12 @@ use ruster_core::{
     dispatch_nat44_tcp_unsolicited_syns, ipv4_id_rate_limit_storage, port_free_bitmap_words,
     DirectoryBucket, DirectoryNode, FirewallConfig, FirewallRuntime, ForwardingSnapshot,
     Icmpv4ErrorRuntime, MonotonicMillis, Nat44HostCounter, Nat44HostLink, Nat44HostStorage,
-    Nat44IcmpConfig, Nat44IcmpHashKey, Nat44IcmpPolicy, Nat44IcmpRuntime, Nat44TcpConfig,
-    Nat44TcpHashKey, Nat44TcpHostSlot, Nat44TcpIndexStorage, Nat44TcpMappingSlot, Nat44TcpPolicy,
-    Nat44TcpRuntime, Nat44TcpSessionHostSlot, Nat44TcpSessionSlot, Nat44TcpSynHoldSlot,
-    Nat44UdpConfig, Nat44UdpHashKey, Nat44UdpHostSlot, Nat44UdpIndexStorage, Nat44UdpMappingSlot,
-    Nat44UdpPeerSlot, Nat44UdpPolicy, Nat44UdpRuntime, PortOwnerSlot, Services, TraceSink,
+    Nat44IcmpConfig, Nat44IcmpHashKey, Nat44IcmpPolicy, Nat44IcmpRuntime, Nat44StaticMappings,
+    Nat44TcpConfig, Nat44TcpHashKey, Nat44TcpHostSlot, Nat44TcpIndexStorage, Nat44TcpMappingSlot,
+    Nat44TcpPolicy, Nat44TcpRuntime, Nat44TcpSessionHostSlot, Nat44TcpSessionSlot,
+    Nat44TcpSynHoldSlot, Nat44UdpConfig, Nat44UdpHashKey, Nat44UdpHostSlot, Nat44UdpIndexStorage,
+    Nat44UdpMappingSlot, Nat44UdpPeerSlot, Nat44UdpPolicy, Nat44UdpRuntime, PortOwnerSlot,
+    Services, TraceSink,
 };
 
 use crate::build;
@@ -76,6 +82,9 @@ pub(crate) struct Publication {
     tcp: Nat44TcpConfig,
     icmp: Nat44IcmpConfig,
     ipv4_id_rate_limit: bool,
+    /// The static mappings (port forwarding).
+    udp_statics: Nat44StaticMappings,
+    tcp_statics: Nat44StaticMappings,
 }
 
 impl Publication {
@@ -96,6 +105,8 @@ impl Publication {
             ipv4_id_rate_limit,
             ports_per_host,
             state_per_host,
+            udp_statics,
+            tcp_statics,
         } = nat;
         Ok(Self {
             udp: Nat44UdpConfig::with_port_set(
@@ -147,6 +158,8 @@ impl Publication {
             )
             .map_err(|e| failed(format!("{e:?}")))?,
             ipv4_id_rate_limit,
+            udp_statics,
+            tcp_statics,
         })
     }
 
@@ -186,16 +199,24 @@ impl Nat {
                 // rather than letting it out untranslated.
                 this.on = true;
                 let failed = |error: String| format!("nat: {error}");
+                // A static mapping whose port a mapping holds needs that
+                // protocol's mappings flushed.
+                let udp_flush = this.udp.static_mappings_need_flush(&next.udp_statics);
+                let tcp_flush = this.tcp.static_mappings_need_flush(&next.tcp_statics);
                 // Each is checked before any is committed, so a refusal leaves all
                 // three as they were.
-                let udp = this
-                    .udp
-                    .preflight_reconcile_carrying(next.udp, udp_key())
-                    .map_err(|e| failed(format!("UDP: {e:?}")))?;
-                let tcp = this
-                    .tcp
-                    .preflight_reconcile_carrying(next.tcp, tcp_key())
-                    .map_err(|e| failed(format!("TCP: {e:?}")))?;
+                let udp = if udp_flush {
+                    this.udp.preflight_reconcile(next.udp, udp_key())
+                } else {
+                    this.udp.preflight_reconcile_carrying(next.udp, udp_key())
+                }
+                .map_err(|e| failed(format!("UDP: {e:?}")))?;
+                let tcp = if tcp_flush {
+                    this.tcp.preflight_reconcile(next.tcp, tcp_key())
+                } else {
+                    this.tcp.preflight_reconcile_carrying(next.tcp, tcp_key())
+                }
+                .map_err(|e| failed(format!("TCP: {e:?}")))?;
                 let icmp = this
                     .icmp
                     .preflight_reconcile_carrying(next.icmp, icmp_key())
@@ -205,10 +226,30 @@ impl Nat {
                 icmp.commit();
                 this.current = next;
                 this.limit_ipv4_id_rate();
+                for (flushed, protocol) in [(udp_flush, "UDP"), (tcp_flush, "TCP")] {
+                    if flushed {
+                        eprintln!(
+                            "ruster-fe: nat: the {protocol} mappings were flushed: \
+                             a forwarded port was in use"
+                        );
+                    }
+                }
+                this.install_static_mappings()?;
             }
             _ => *nat = Some(Self::allocate(next, sizes)?),
         }
         Ok(())
+    }
+
+    /// Puts the current tables' static mappings into the runtimes. No mapping
+    /// holds one of their ports by now: `publish` flushed those that did.
+    fn install_static_mappings(&mut self) -> Result<(), String> {
+        self.udp
+            .install_static_mappings(self.current.udp_statics)
+            .map_err(|e| format!("nat: UDP static mappings: {e:?}"))?;
+        self.tcp
+            .install_static_mappings(self.current.tcp_statics)
+            .map_err(|e| format!("nat: TCP static mappings: {e:?}"))
     }
 
     /// Turns the IPv4 ID rate limit on or off as the current tables say.
@@ -327,6 +368,7 @@ impl Nat {
             icmp,
         };
         nat.limit_ipv4_id_rate();
+        nat.install_static_mappings()?;
         Ok(nat)
     }
 }

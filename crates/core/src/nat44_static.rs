@@ -33,6 +33,8 @@
 //! - A mapping the static mapping's internal endpoint already has on another
 //!   port stays until it idles out: until then packets to that port still
 //!   reach the endpoint, while its own packets leave from the static port.
+//!   What the endpoint had open through the old port (a TCP connection) is
+//!   therefore lost when the static mapping is put in.
 
 use crate::Ipv4Address;
 
