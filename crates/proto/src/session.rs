@@ -11,6 +11,7 @@
 //! | POST `c/resync-begin` | mark this writer's entries as not yet sent again |
 //! | POST `c/resync-end` | delete this writer's entries that were not sent again |
 //! | POST `c/sync-done` | the writer has sent everything it has (see [`Server::sync_done`]) |
+//! | POST `c/check` | say whether the changes in the payload would be taken, and change nothing |
 //! | GET `s` with Observe 0 | send notifications to this connection from now on |
 //!
 //! The owner of the server decides whether a new set of tables is acceptable through
@@ -27,7 +28,10 @@
 //! - RFC 8132: iPATCH. RFC 7641: Observe.
 //!
 //! Deviations: `c/resync-begin`, `c/resync-end` and `c/sync-done` are ruster's own (a
-//! writer resending everything after a restart). GET `c` answers only the tables the
+//! writer resending everything after a restart). `c/check` is ruster's own (a writer
+//! asking about a candidate before it sends it): the answer is 2.05 with what the
+//! owner says about it as text, or what an iPATCH of the same changes would answer
+//! when it would not be taken. GET `c` answers only the tables the
 //! connection writes. GET `c/<SID>` is ruster's own, so that a reader of one small table
 //! of a large store (the FE's state) stays within a message.
 
@@ -261,6 +265,21 @@ pub trait Hook {
     ) -> Result<(), String> {
         let _ = changed;
         self.check(next)
+    }
+
+    /// Says whether the tables `next` would be taken, for a writer that asks before
+    /// it sends them (`POST c/check`): `Err` with the reason [`Hook::check_patch`]
+    /// would give, or `Ok` with anything to tell the writer about them (empty: nothing
+    /// to say). `next` and `changed` are as for [`Hook::check_patch`], but the
+    /// tables stay as they were before whatever the answer: the owner must keep
+    /// nothing made from `next`.
+    fn check_candidate(
+        &mut self,
+        next: &Store,
+        changed: &[(&Key, Option<&Value>)],
+    ) -> Result<String, String> {
+        let _ = (next, changed);
+        Ok(String::new())
     }
 
     /// `store` is now the current tables.
@@ -535,6 +554,25 @@ impl Server {
                     Err(error) => (Code::INTERNAL_SERVER_ERROR, error.to_string().into_bytes()),
                 }
             }
+            (Code::POST, ["c", "check"]) if writes.is_empty() => {
+                (Code::FORBIDDEN, b"read-only connection".to_vec())
+            }
+            (Code::POST, ["c", "check"]) => match decode_changes(&request.payload) {
+                Err(error) => (Code::BAD_REQUEST, error.to_string().into_bytes()),
+                Ok(changes) if changes.iter().any(|c| !writes.contains(&c.key.table())) => {
+                    (Code::FORBIDDEN, b"table not writable here".to_vec())
+                }
+                Ok(changes) => {
+                    // As an iPATCH, but taken back whatever the owner says.
+                    let undo = self.store.apply(&changes);
+                    let said = hook.check_candidate(&self.store, &undo.before());
+                    self.store.revert(undo);
+                    match said {
+                        Ok(text) => (Code::CONTENT, text.into_bytes()),
+                        Err(reason) => (Code::BAD_REQUEST, reason.into_bytes()),
+                    }
+                }
+            },
             (Code::POST, ["c", "resync-begin"]) if !writes.is_empty() => {
                 self.store.mark_stale(&writes);
                 (Code::CHANGED, Vec::new())
@@ -657,6 +695,15 @@ impl Client {
     pub fn patch(&mut self, changes: &[Change]) -> Result<u32, ModelError> {
         let payload = encode_changes(changes)?;
         Ok(self.request(Code::IPATCH, &["c"], None, &payload))
+    }
+
+    /// Asks whether `changes` would be taken, without making them (`POST c/check`).
+    /// Returns the token of the request: the answer is 2.05 with what the server
+    /// says about them, or what [`Client::patch`] would be answered when refused.
+    /// A server that does not know the request answers 4.04.
+    pub fn check(&mut self, changes: &[Change]) -> Result<u32, ModelError> {
+        let payload = encode_changes(changes)?;
+        Ok(self.request(Code::POST, &["c", "check"], None, &payload))
     }
 
     pub fn get_all(&mut self) -> u32 {

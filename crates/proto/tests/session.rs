@@ -30,6 +30,19 @@ impl Hook for TestHook {
         Ok(())
     }
 
+    fn check_candidate(
+        &mut self,
+        next: &Store,
+        changed: &[(&Key, Option<&Value>)],
+    ) -> Result<String, String> {
+        self.check(next)?;
+        Ok(format!(
+            "{} of {} entries would change",
+            changed.len(),
+            next.len()
+        ))
+    }
+
     fn committed(&mut self, _store: &Store) {
         self.commits += 1;
     }
@@ -670,4 +683,69 @@ fn the_hook_is_told_what_a_patch_touched_and_what_it_held_before() {
     settle(&mut server, &mut hook, &mut client);
     assert_eq!(hook.whole, 1);
     assert!(hook.seen.is_empty());
+}
+
+/// A writer asks about changes before it sends them: the answer says what an
+/// iPATCH would, and nothing changes: not the tables, not what was marked in a
+/// resync, and neither the owner nor an observer hears of it.
+#[test]
+fn a_check_answers_for_a_candidate_and_changes_nothing() {
+    let mut bench = Bench::new();
+    let mut client = bench.connect(&[sid::INTERFACE]);
+    let mut observer = bench.connect(&[]);
+    observer.observe();
+    bench.settle(&mut observer);
+    let token = client.patch(&[iface("eth0", 1), iface("eth1", 2)]).unwrap();
+    assert_eq!(response(&bench.settle(&mut client), token).0, Code::CHANGED);
+    client.resync_begin();
+    bench.settle(&mut client);
+    let before = bench.server.store().clone();
+    assert!(before.is_stale(&iface_key("eth0")));
+
+    // One that would be taken: an entry changed, one deleted, one new.
+    let candidate = [
+        iface("eth0", 9),
+        Change::delete(iface_key("eth1")),
+        iface("eth2", 3),
+    ];
+    let token = client.check(&candidate).unwrap();
+    let (code, payload) = response(&bench.settle(&mut client), token);
+    assert_eq!(code, Code::CONTENT);
+    assert_eq!(payload, b"3 of 2 entries would change");
+    assert_eq!(bench.server.store(), &before);
+
+    // One that would not: the reason an iPATCH gives.
+    let token = client.check(&[iface("bad", 4)]).unwrap();
+    let (code, payload) = response(&bench.settle(&mut client), token);
+    assert_eq!(
+        (code, payload.as_slice()),
+        (Code::BAD_REQUEST, &b"bad interface"[..])
+    );
+    assert_eq!(bench.server.store(), &before);
+    assert_eq!(bench.hook.commits, 1, "only the patch");
+    assert!(bench.settle(&mut observer).is_empty());
+
+    // The patch after it is taken as ever.
+    let token = client.patch(&candidate).unwrap();
+    assert_eq!(response(&bench.settle(&mut client), token).0, Code::CHANGED);
+    assert_eq!(bench.server.store().len(), 2);
+}
+
+/// Only the writer of a table may ask about changes to it.
+#[test]
+fn a_check_is_for_the_writer_of_the_tables() {
+    let mut bench = Bench::new();
+    let mut reader = bench.connect(&[]);
+    let token = reader.check(&[iface("eth0", 1)]).unwrap();
+    assert_eq!(
+        response(&bench.settle(&mut reader), token).0,
+        Code::FORBIDDEN
+    );
+    let mut other = bench.connect(&[sid::NEIGHBOR]);
+    let token = other.check(&[iface("eth0", 1)]).unwrap();
+    assert_eq!(
+        response(&bench.settle(&mut other), token).0,
+        Code::FORBIDDEN
+    );
+    assert!(bench.server.store().is_empty());
 }
