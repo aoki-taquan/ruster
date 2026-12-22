@@ -373,8 +373,38 @@ upstream-from = ["dhcp-wan", "pppoe-wan"]
             })
             .unwrap();
     }
-    let (dns, found) = ruster_config::parse_dns_part_with(parts.last().unwrap()).unwrap();
-    assert_eq!(dns.unwrap().upstream, ["192.0.2.53"]);
+    let (part, found) = ruster_config::parse_dns_part_with(parts.last().unwrap()).unwrap();
+    assert_eq!(part.unwrap().upstream, ["192.0.2.53"]);
     let found: Vec<String> = found.iter().map(ToString::to_string).collect();
     assert_eq!(found, ["198.51.100.53", "198.51.100.54", "2001:db8::53"]);
+
+    // Both sources lose their servers (their values run out): the resolver keeps
+    // those it had, and is given no new part.
+    let had = parts.len();
+    let mut run = |confd: &mut Confd, sources: &mut Vec<Client>, parts: &mut Vec<String>, at| {
+        for _ in 0..50 {
+            confd.step(at);
+            for source in sources.iter_mut() {
+                source.poll();
+            }
+            unbound
+                .poll(&mut |asked| {
+                    if let Asked::Take(text) = asked {
+                        parts.push(text.to_owned());
+                    }
+                    Ok(String::new())
+                })
+                .unwrap();
+        }
+    };
+    run(&mut confd, &mut sources, &mut parts, 120_000);
+    assert_eq!(parts.len(), had, "{:?}", parts.last());
+    // One finds servers anew: those, and no longer the ones from before.
+    sources[1]
+        .patch(&[dns("pppoe-wan", &["203.0.113.53"])])
+        .unwrap();
+    run(&mut confd, &mut sources, &mut parts, 121_000);
+    let (_, found) = ruster_config::parse_dns_part_with(parts.last().unwrap()).unwrap();
+    let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert_eq!(found, ["203.0.113.53"]);
 }

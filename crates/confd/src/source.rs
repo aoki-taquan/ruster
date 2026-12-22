@@ -156,6 +156,8 @@ struct Source {
     /// When each value runs out. A value of the server's store without one has run
     /// out and is not used.
     until: BTreeMap<Key, u64>,
+    /// The DNS servers it last had, kept when it has none any more.
+    last_dns: Vec<IpAddr>,
 }
 
 /// The table server's hook for one source.
@@ -289,6 +291,7 @@ impl Sources {
                     spec: spec.clone(),
                     server: Server::new(),
                     until: BTreeMap::new(),
+                    last_dns: Vec::new(),
                 },
             });
         }
@@ -330,6 +333,16 @@ impl Sources {
             let before = source.until.len();
             source.until.retain(|_, until| *until > now);
             changed |= source.until.len() != before;
+            let key = Key::SourceDns {
+                source: source.spec.name.clone(),
+            };
+            if let (Some(_), Some(Value::SourceDns { servers, .. })) =
+                (source.until.get(&key), source.server.store().get(&key))
+            {
+                if !servers.is_empty() && source.last_dns != *servers {
+                    source.last_dns.clone_from(servers);
+                }
+            }
             if let Some(next) = source.until.values().min() {
                 progress = progress.and(Progress {
                     busy: false,
@@ -419,6 +432,16 @@ impl Sources {
             Some(Value::SourceDns { servers, .. }) => servers,
             _ => &[],
         }
+    }
+
+    /// The DNS servers the source `name` last had, also after it lost them (its
+    /// lease or session ended, or its process stopped): none before it sent any
+    /// since confd started or the source was configured.
+    pub(crate) fn dns_last(&self, name: &str) -> &[IpAddr] {
+        self.sources
+            .iter()
+            .find(|s| s.spec.name == name)
+            .map_or(&[], |s| &s.last_dns)
     }
 
     /// The IPv4 address and prefix length the source `name` has now.

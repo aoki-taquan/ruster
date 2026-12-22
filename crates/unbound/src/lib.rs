@@ -33,7 +33,10 @@
 //! The upstream servers that a WAN DHCP client or PPPoE finds at run time (the
 //! sources of the lock form's `upstream-from`) come with the part as
 //! `upstream-found`; they are forwarded to after `upstream`, and a change of them
-//! is a new part like any other. With neither, Unbound resolves from the root.
+//! is a new part like any other. When the sources have no servers any more, confd
+//! keeps giving those they last had, so the forwarding stays as it was until a
+//! source finds servers anew. With neither `upstream` nor servers found yet (since
+//! confd started), Unbound resolves from the root.
 //!
 //! # Standards
 //!
