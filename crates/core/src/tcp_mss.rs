@@ -106,7 +106,6 @@ pub(crate) fn apply(
     }
 }
 
-#[cold]
 fn lower(outer: &ForwardingSnapshot<'_>, frame: &mut [u8], ingress: IfId, egress: Option<IfId>) {
     let Some((v6, tcp, options_end)) = opening_segment(frame) else {
         return;

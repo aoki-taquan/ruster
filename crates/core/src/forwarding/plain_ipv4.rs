@@ -136,12 +136,17 @@ pub(super) fn decide(
     if snapshot.is_ipv4_for_router(ingress, ipv4.destination, false) {
         return None;
     }
-    // A segment that opens a TCP connection may get its MSS lowered.
-    if !outer.tcp_mss.is_empty() && crate::tcp_mss::opening_segment(frame).is_some() {
-        return None;
-    }
     let route = snapshot.route_lookup(ipv4.destination)?;
     let egress = route.egress();
+    // A segment that opens a TCP connection through an interface that lowers the
+    // MSS gets it lowered on the full way.
+    if !outer.tcp_mss.is_empty()
+        && (crate::tcp_mss::of(outer.tcp_mss, ingress).is_some()
+            || crate::tcp_mss::of(outer.tcp_mss, egress).is_some())
+        && crate::tcp_mss::opening_segment(frame).is_some()
+    {
+        return None;
+    }
     // Out of its ingress interface it may get a Redirect.
     if egress == IfId::DISCARD || egress == IfId::REJECT || egress == ingress {
         return None;
