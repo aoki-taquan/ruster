@@ -345,6 +345,8 @@ pub struct Confd {
     sources: source::Sources,
     /// Counts the changes of the sources' values.
     values_changed: u64,
+    /// Why the delegated prefix makes no MAP-E CE, as last said in the log.
+    map_e_refused: Option<String>,
     /// The time of the last step.
     now_ms: u64,
     counters: ConfdCounters,
@@ -368,6 +370,7 @@ impl Confd {
         Self {
             sources: source::Sources::new(&config.sources),
             values_changed: 0,
+            map_e_refused: None,
             now_ms: 0,
             current: config.clone(),
             config,
@@ -1131,6 +1134,16 @@ impl Task for Confd {
         if changed {
             self.values_changed += 1;
             self.current = delegated::with_delegated(&self.config, &self.sources);
+            // Said when it changes: without the CE there is no IPv4 through MAP-E,
+            // and nothing else shows why.
+            let refused =
+                delegated::map_e_refused(&self.config, &self.sources, &self.current.interfaces);
+            if refused != self.map_e_refused {
+                if let Some(why) = &refused {
+                    eprintln!("ruster-confd: {why}");
+                }
+                self.map_e_refused = refused;
+            }
             self.send_tables();
             // Generation 0: a refusal of a part the values changed is not the
             // refusal of a configuration `ruster apply` waits on.

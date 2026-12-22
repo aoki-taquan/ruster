@@ -117,27 +117,62 @@ pub(crate) fn with_delegated(base: &Config, sources: &Sources) -> Config {
     out
 }
 
-/// The MAP-E CE of `prefix`: its tunnel, its NAT on the PSID's ports, the default
-/// IPv4 route into the tunnel and a discard route for the prefix, as for a prefix
-/// given ([`crate::file`]). Nothing when the prefix does not fit the rule, or
-/// the CE's address would be on a link's prefix.
-fn map_e(out: &mut Config, entry: &ruster_config::MapE, prefix: (Ipv6Addr, u8)) {
-    let Ok((tunnel, nat, (delegated, delegated_len))) = crate::file::map_e(entry, prefix, None)
-    else {
-        return;
-    };
+/// Why the prefix the source of `map-e`'s `prefix-from` has now makes no CE, when
+/// it makes none; `interfaces` are those of the configuration in use.
+pub(crate) fn map_e_refused(
+    base: &Config,
+    sources: &Sources,
+    interfaces: &[crate::InterfaceConfig],
+) -> Option<String> {
+    let (entry, source) = base.map_e_from.as_ref()?;
+    let (prefix, len, _, _) = sources.prefix(source)?;
+    let why = map_e_fit(interfaces, entry, (prefix, len)).err()?;
+    Some(format!(
+        "the prefix {prefix}/{len} of {source} makes no MAP-E CE: {why}"
+    ))
+}
+
+/// The parts of the MAP-E CE of `prefix` ([`crate::file::map_e`]), or why there is
+/// none: the prefix does not fit the rule, or the CE's address would be on a link's
+/// prefix.
+#[allow(clippy::type_complexity)]
+fn map_e_fit(
+    interfaces: &[crate::InterfaceConfig],
+    entry: &ruster_config::MapE,
+    prefix: (Ipv6Addr, u8),
+) -> Result<
+    (
+        crate::InterfaceConfig,
+        ruster_proto::table::Nat,
+        (Ipv6Addr, u8),
+    ),
+    String,
+> {
+    let (tunnel, nat, delegated) = crate::file::map_e(entry, prefix, None)?;
     let Some((local, _)) = tunnel.tunnel else {
-        return;
+        return Err("it has no tunnel".into());
     };
-    let on_link = out.interfaces.iter().any(|i| {
+    let on_link = interfaces.iter().any(|i| {
         i.tunnel.is_none()
             && i.ipv6
                 .iter()
                 .any(|&(a, len)| network(IpAddr::V6(a), len) == network(IpAddr::V6(local), len))
     });
     if on_link {
-        return;
+        return Err(format!("the CE's address {local} is on a link's prefix"));
     }
+    Ok((tunnel, nat, delegated))
+}
+
+/// The MAP-E CE of `prefix`: its tunnel, its NAT on the PSID's ports, the default
+/// IPv4 route into the tunnel and a discard route for the prefix, as for a prefix
+/// given ([`crate::file`]). Nothing when the prefix does not fit the rule, or
+/// the CE's address would be on a link's prefix.
+fn map_e(out: &mut Config, entry: &ruster_config::MapE, prefix: (Ipv6Addr, u8)) {
+    let Ok((tunnel, nat, (delegated, delegated_len))) = map_e_fit(&out.interfaces, entry, prefix)
+    else {
+        return;
+    };
     out.static_routes.push(StaticRoute {
         vrf: DEFAULT_VRF.to_owned(),
         prefix: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
