@@ -458,6 +458,21 @@ impl Confd {
         self.sources.dns(name)
     }
 
+    /// Closes the connection of every process that has not answered what was sent
+    /// to it, so that the next change is not held up by it for good. It gets
+    /// everything again when it is connected again.
+    pub fn close_unanswered(&mut self) {
+        for peer in [&mut self.fe, &mut self.ribd, &mut self.neighd]
+            .into_iter()
+            .flatten()
+        {
+            if !peer.in_flight.is_empty() || peer.resync_end.is_some() {
+                peer.client.close();
+            }
+        }
+        self.parts.close_unanswered();
+    }
+
     /// The peers whose connection closed. Connecting again sends everything again;
     /// a [`PeerKind::Part`] process connects again by itself.
     pub fn closed(&self) -> Vec<PeerKind> {
@@ -1046,6 +1061,21 @@ fn send_diff(
         }
     }
     if changes.is_empty() {
+        // Nothing to send, so no accepted send to wait for: the resync-end that
+        // waits for one goes now (after a refusal, when nothing is wanted).
+        if peer.resync_open
+            && !peer.held
+            && peer.in_flight.is_empty()
+            && peer.resync_end.is_none()
+            && peer.patch_refused.is_none()
+        {
+            peer.resync_end = Some(peer.client.resync_end());
+            peer.resync_end_refused = None;
+            peer.resync_open = false;
+            if peer.says_done {
+                peer.client.sync_done();
+            }
+        }
         return;
     }
     if let Ok(token) = peer.client.patch(&changes) {
@@ -1163,7 +1193,7 @@ impl Task for Confd {
                 }
             }
         }
-        let (polled, refusals) = self.parts.step(&self.current, self.generation);
+        let (polled, refusals) = self.parts.step(&self.current, self.generation, now_ms);
         progress = progress.and(polled);
         for (module, reason, generation) in refusals {
             self.counters.patches_refused += 1;
@@ -1180,7 +1210,7 @@ impl Task for Confd {
                 PeerKind::Fe => (self.fe_tables(), &mut self.fe),
                 PeerKind::Ribd => (self.routes(), &mut self.ribd),
                 PeerKind::Neighd => (self.interface_tables(), &mut self.neighd),
-                // A part is put whole each time; nothing to send again.
+                // A refused part is put again by [`part::Parts::step`].
                 PeerKind::Part(_) => continue,
             };
             if let Some(peer) = peer {

@@ -256,6 +256,15 @@ fn confd_stops_waiting_after_a_while() {
     let latest = rig.apply.versions().latest().unwrap();
     assert_eq!(latest.number, 2);
     assert!(latest.lock.contains("mtu = 1400"), "{}", latest.lock);
+    // The process that said nothing is let go: the next apply is not told to wait
+    // for the answers of this one.
+    rig.cli.post(&["config"], text(1300).as_bytes());
+    let answers = rig.answers();
+    assert_eq!(answers[0].0, Code::CHANGED, "{answers:?}");
+    assert!(
+        answers[0].1.contains("the FE is not connected"),
+        "{answers:?}"
+    );
 }
 
 #[test]

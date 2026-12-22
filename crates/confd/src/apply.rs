@@ -767,6 +767,8 @@ impl Apply {
             if let Some(pending) = self.pending.take() {
                 let _ = self.keep(pending.keep, now_ms);
             }
+            // Or every later apply would be told to wait for this one's answers.
+            confd.close_unanswered();
             self.counters.gave_up += 1;
             return true;
         }
@@ -776,11 +778,12 @@ impl Apply {
             }
             pending.timed_out = true;
             let (conn, token) = (pending.conn, pending.token.clone());
-            let mut lines = vec![
+            let mut lines = pending.notes.clone();
+            lines.push(
                 "a process has not answered in time; confd keeps waiting up to 30 s and \
                  goes back to the configuration before if it is refused"
                     .to_owned(),
-            ];
+            );
             if let Some(minutes) = pending.keep.confirm {
                 lines.push(format!(
                     "if it is kept, it then waits {minutes} min for `ruster confirm`; \
@@ -802,6 +805,7 @@ impl Apply {
                     why,
                     "the configuration before it is being sent again".into(),
                 ];
+                lines.extend(pending.notes.iter().cloned());
                 lines.extend(prepare(&confd.with_values_of(&pending.previous)));
                 confd.set_config(pending.previous);
                 if pending.keep.going_back {

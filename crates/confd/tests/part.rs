@@ -74,6 +74,7 @@ struct Rig {
     confd: Confd,
     apply: Apply,
     cli: session::Client,
+    now_ms: u64,
 }
 
 impl Rig {
@@ -92,6 +93,7 @@ impl Rig {
             confd,
             apply,
             cli: session::Client::new(b).unwrap(),
+            now_ms: 0,
         }
     }
 
@@ -101,10 +103,10 @@ impl Rig {
         let mut quiet = 0;
         for _ in 0..1_000 {
             let mut busy = self.fe.step(&mut Accept).busy
-                | self.confd.step(0).busy
+                | self.confd.step(self.now_ms).busy
                 | self
                     .apply
-                    .step(&mut self.confd, 0, &mut |_| Vec::new())
+                    .step(&mut self.confd, self.now_ms, &mut |_| Vec::new())
                     .busy;
             for process in processes.iter_mut() {
                 busy |= process.poll();
@@ -178,6 +180,28 @@ fn a_refused_part_puts_the_configuration_before_back() {
         .post(&["config"], text(1400, "192.0.2.54").as_bytes());
     assert_eq!(rig.run(&mut [&mut dns])[0].0, Code::CHANGED);
     assert_eq!(upstream(dns.taken.last().unwrap()), ["192.0.2.54"]);
+}
+
+/// What a part was refused for may go (the software behind the process starts):
+/// the part is put again after a while, though nothing changed.
+#[test]
+fn a_refused_part_is_put_again_after_a_while() {
+    let mut rig = Rig::new();
+    let mut dns = Process::new(&mut rig);
+    dns.refuse = Some("192.0.2.53");
+    rig.run(&mut [&mut dns]);
+    assert!(dns.taken.is_empty());
+    dns.refuse = None;
+    rig.now_ms = ruster_confd::RESYNC_END_RETRY_MS - 1;
+    rig.run(&mut [&mut dns]);
+    assert!(dns.taken.is_empty(), "not before the time");
+    rig.now_ms += 1;
+    rig.run(&mut [&mut dns]);
+    assert_eq!(dns.taken.len(), 1);
+    // And not again once it is taken.
+    rig.now_ms += 2 * ruster_confd::RESYNC_END_RETRY_MS;
+    rig.run(&mut [&mut dns]);
+    assert_eq!(dns.taken.len(), 1);
 }
 
 #[test]
