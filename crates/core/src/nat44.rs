@@ -4689,26 +4689,24 @@ impl<'a> Nat44UdpRuntime<'a> {
     }
 
     /// Puts `statics` in place of the static mappings in use. The mappings and
-    /// peers the runtime holds stay.
+    /// peers the runtime holds stay. The caller puts them in again after the
+    /// inside interface or the public address changes: a reconcile keeps them.
     ///
     /// # Errors
     ///
     /// [`crate::StateCarryConflict::StaticMapping`], with nothing changed, when
-    /// a live mapping holds the external port of one of `statics`: the caller
-    /// flushes the runtime first ([`Self::reconcile`]). A mapping that has
-    /// expired gives its port up without one.
+    /// a mapping holds the external port of one of `statics`, live or expired
+    /// (an expired one would be given its port back by the reuse of its slot):
+    /// the caller flushes the runtime first ([`Self::reconcile`]).
     pub fn install_static_mappings(
         &mut self,
         statics: crate::Nat44StaticMappings,
-        now_ms: u64,
     ) -> Result<(), crate::StateCarryConflict> {
         for fixed in statics.iter() {
-            // An error here is a broken index: flushing mends it.
-            if !matches!(
-                self.mapping_for_public_port(fixed.external_port, now_ms),
-                Ok(None)
-            ) {
-                return Err(crate::StateCarryConflict::StaticMapping);
+            match self.port_owners.owner(fixed.external_port) {
+                Ok(None) | Err(PortOwnerError::PortOutOfRange) => {}
+                // An error here is a broken index: flushing mends it.
+                Ok(Some(_)) | Err(_) => return Err(crate::StateCarryConflict::StaticMapping),
             }
         }
         self.statics = statics;

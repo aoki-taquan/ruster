@@ -1562,7 +1562,7 @@ fn udp_hairpin_to_a_static_mapping_and_back() {
         external_port: SERVICE,
     }])
     .unwrap();
-    world.udp.install_static_mappings(fixed, 0).unwrap();
+    world.udp.install_static_mappings(fixed).unwrap();
 
     let packet = udp_frame(H1, PUBLIC, P1, SERVICE);
     world.run(LAN, packet.clone());

@@ -1868,7 +1868,7 @@ fn errors_about_a_static_udp_mapping_are_translated_both_ways() {
         external_port: SERVICE,
     }])
     .unwrap();
-    world.udp.install_static_mappings(fixed, 0).unwrap();
+    world.udp.install_static_mappings(fixed).unwrap();
 
     // In first: the host says the port is unreachable.
     let (sent, delivered) = world.reply(SERVICE, false);

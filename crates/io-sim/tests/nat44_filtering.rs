@@ -1130,7 +1130,6 @@ fn a_static_mapping_is_open_in_every_mode_and_the_firewall_still_judges() {
                         external_port: SERVICE,
                     }])
                     .unwrap(),
-                    0,
                 )
                 .unwrap();
             let mut tcp_mappings = [Nat44TcpMappingSlot::default(); 1];

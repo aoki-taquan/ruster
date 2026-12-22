@@ -1958,7 +1958,7 @@ fn a_static_mapping_is_open_to_every_outside_endpoint_and_gives_its_host_the_por
     assert_eq!(nat.counters().inbound_translated, 0);
     while io.pop_recycled().is_some() {}
 
-    nat.install_static_mappings(statics(&[(HOST, 5_353, 53)]), 0)
+    nat.install_static_mappings(statics(&[(HOST, 5_353, 53)]))
         .unwrap();
     let report = run(&mut io, &mut nat, WAN, to_port, 0);
     assert_eq!((report.tx_requested, report.dropped), (1, 0));
@@ -1994,7 +1994,7 @@ fn a_static_mapping_is_open_to_every_outside_endpoint_and_gives_its_host_the_por
     assert_eq!(nat.occupancy().mappings.occupied(), 1);
 
     // Taken away, the port is the router's again.
-    nat.install_static_mappings(Nat44StaticMappings::EMPTY, 3)
+    nat.install_static_mappings(Nat44StaticMappings::EMPTY)
         .unwrap();
     let report = run(&mut io, &mut nat, WAN, plain(REMOTE2, PUBLIC, 1, 53), 3);
     assert_eq!(report.tx_requested, 0);
@@ -2011,7 +2011,7 @@ fn the_port_of_a_static_mapping_is_given_to_no_other_endpoint() {
     let mut peers = [Nat44UdpPeerSlot::default(); 4];
     let mut nat_indexes = UdpTestIndexes::new(config, mappings.len(), peers.len());
     let mut nat = nat_indexes.runtime(config, &mut mappings, &mut peers);
-    nat.install_static_mappings(statics(&[(HOST, 1_234, 40_000)]), 0)
+    nat.install_static_mappings(statics(&[(HOST, 1_234, 40_000)]))
         .unwrap();
     let mut io = SimIo::new();
     let run = |io: &mut SimIo, nat: &mut _, ingress, frame: Vec<u8>| {
@@ -2046,10 +2046,11 @@ fn the_port_of_a_static_mapping_is_given_to_no_other_endpoint() {
     assert_eq!(ports_of(&inbound.bytes), (5, 1_234));
 }
 
-/// A static mapping is not put in while a live mapping holds its external port
-/// (the caller flushes first); once that mapping has expired it gives the port up.
+/// A static mapping is not put in while a mapping holds its external port, live
+/// or expired: the caller flushes first. An expired mapping would otherwise be
+/// given the port back when its host, at its limit, reuses the slot.
 #[test]
-fn a_static_mapping_waits_for_the_live_mapping_that_holds_its_port() {
+fn a_static_mapping_is_refused_until_the_mapping_that_holds_its_port_is_flushed() {
     let (routes, interfaces, neighbors, bindings) = base();
     let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings).unwrap();
     let config = config(&snapshot, 40_000, 40_001);
@@ -2076,7 +2077,7 @@ fn a_static_mapping_waits_for_the_live_mapping_that_holds_its_port() {
 
     let wanted = statics(&[(HOST, 1_234, 40_000)]);
     assert_eq!(
-        nat.install_static_mappings(wanted, 1),
+        nat.install_static_mappings(wanted),
         Err(ruster_core::StateCarryConflict::StaticMapping)
     );
     assert!(nat.static_mappings().is_empty());
@@ -2084,8 +2085,27 @@ fn a_static_mapping_waits_for_the_live_mapping_that_holds_its_port() {
     assert_eq!(report.tx_requested, 1);
     assert_eq!(&io.pop_tx().unwrap().bytes[30..34], &HOST2.octets());
 
+    // Expired, it still owns the port.
     let expired = NAT44_UDP_MIN_IDLE_TTL_MS.max(Nat44UdpPolicy::default().idle_ttl_ms());
-    nat.install_static_mappings(wanted, expired).unwrap();
+    let report = run(
+        &mut io,
+        &mut nat,
+        WAN,
+        plain(REMOTE1, PUBLIC, 9, 40_000),
+        expired,
+    );
+    assert_eq!(report.tx_requested, 0);
+    assert_eq!(
+        nat.install_static_mappings(wanted),
+        Err(ruster_core::StateCarryConflict::StaticMapping)
+    );
+
+    nat.reconcile(
+        config,
+        ruster_core::Nat44UdpHashKey::new(0x1111_2222_3333_4444, 0x5555_6666_7777_8888).unwrap(),
+    )
+    .unwrap();
+    nat.install_static_mappings(wanted).unwrap();
     let report = run(
         &mut io,
         &mut nat,

@@ -24,8 +24,11 @@
 //!   open to every outside endpoint whatever the filtering mode is, it never
 //!   expires, and it is outside the per-host limits. With a forward firewall
 //!   the firewall still judges every packet.
-//! - Putting in a static mapping whose external port a live mapping holds
-//!   needs that protocol's NAT state flushed first.
+//! - Putting in a static mapping whose external port a mapping holds, live or
+//!   expired, needs that protocol's NAT state flushed first.
+//! - A mapping the static mapping's internal endpoint already has on another
+//!   port stays until it idles out: until then packets to that port still
+//!   reach the endpoint, while its own packets leave from the static port.
 
 use crate::Ipv4Address;
 
