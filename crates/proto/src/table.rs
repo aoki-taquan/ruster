@@ -919,9 +919,14 @@ impl Change {
             | Key::SourcePrefix { source }
             | Key::SourceIpv6 { source }
             | Key::SourceDns { source } => name(source)?,
-            Key::Bridge { name: n }
-            | Key::BridgeMac { bridge: n, .. }
-            | Key::BridgeLearned { bridge: n, .. } => name(n)?,
+            Key::BridgeMac { bridge, mac } => {
+                name(bridge)?;
+                // A unicast address: a group's frames are flooded.
+                if mac[0] & 1 != 0 || *mac == [0; 6] {
+                    return Err(ModelError::Invalid("static MAC address"));
+                }
+            }
+            Key::Bridge { name: n } | Key::BridgeLearned { bridge: n, .. } => name(n)?,
             Key::BridgePort { interface }
             | Key::EtherIp { interface }
             | Key::Vxlan { interface }
@@ -1195,9 +1200,11 @@ impl Change {
                         if vtep.is_some_and(|v| v.is_unspecified() || v.is_multicast()) {
                             return Err(ModelError::Invalid("static MAC address's VTEP"));
                         }
-                        if let Key::BridgeMac { mac, .. } = &self.key {
-                            if mac[0] & 1 != 0 || *mac == [0; 6] {
-                                return Err(ModelError::Invalid("static MAC address"));
+                        if let Key::BridgeMac { bridge, .. } = &self.key {
+                            if interface == bridge {
+                                return Err(ModelError::Invalid(
+                                    "static MAC address (on the bridge itself)",
+                                ));
                             }
                         }
                     }
