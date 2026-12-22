@@ -128,7 +128,10 @@ pub fn commands(config: &Config) -> Vec<Vec<String>> {
             .and_then(|outside| outside.ipv4)
             .map(|(address, _)| IpAddr::V4(address));
         for (address, len) in addresses {
-            if address.is_ipv4() {
+            // Not for a /32 in a VRF: there the kernel's own route for the address
+            // (the one that takes packets to it) is in the same table, and this
+            // one would take its place.
+            if address.is_ipv4() && (*vrf == DEFAULT_VRF || *len < 32) {
                 let prefix = format!("{}/{len}", ruster_proto::table::network(*address, *len));
                 let source = match &nat_source {
                     Some(inside) if Some(*address) == nat_outside => inside.clone(),
