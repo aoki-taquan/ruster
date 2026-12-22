@@ -1012,6 +1012,31 @@ pub fn config(lock: Lock) -> Result<Config, String> {
         member("nat", &nat.inside)?;
         member("nat", &nat.outside)?;
     }
+    // A VXLAN takes every UDP packet to its port at its local address, before NAT
+    // sees it: on NAT's outside address, a port NAT gives out would lose the
+    // replies of the flow that got it.
+    if let Some(Nat {
+        outside,
+        ports: NatPorts::Range { first, last },
+        ..
+    }) = &nat
+    {
+        let address = interfaces
+            .iter()
+            .find(|i| i.name == *outside)
+            .and_then(|i| i.ipv4)
+            .map(|(a, _)| IpAddr::V4(a));
+        if let Some(taken) = vxlan.iter().find(|v| {
+            Some(v.local) == address
+                && v.underlay_vrf == DEFAULT_VRF
+                && (*first..=*last).contains(&v.port)
+        }) {
+            return Err(format!(
+                "interface {:?}: vxlan port {} at NAT's outside address is one of NAT's ports ({first} to {last}); give nat ports without it, or the vxlan another port",
+                taken.name, taken.port
+            ));
+        }
+    }
     for rule in &firewall {
         for name in rule.ingress.iter().chain(&rule.egress) {
             member("firewall", name)?;
