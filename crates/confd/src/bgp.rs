@@ -73,6 +73,18 @@ pub(crate) fn check(
         if !seen.insert(&vrf.name) {
             return Err(format!("{at}: given twice"));
         }
+        // The routing daemon's routes are told apart by the VRF's kernel table.
+        let table = ruster_config::vrf_table(&vrf.name);
+        if let Some(other) = bgp
+            .vrf
+            .iter()
+            .find(|other| other.name < vrf.name && ruster_config::vrf_table(&other.name) == table)
+        {
+            return Err(format!(
+                "{at}: its kernel table is also that of the VRF {:?}; give one another name",
+                other.name
+            ));
+        }
         if vrf.neighbor.iter().any(|n| n.evpn) {
             return Err(format!(
                 "{at}: evpn is for the neighbors of the default VRF"
@@ -244,7 +256,7 @@ pub fn connected(interfaces: &[InterfaceConfig]) -> Vec<Connected> {
 }
 
 /// The same of the interfaces of `vrf`.
-fn connected_of(interfaces: &[InterfaceConfig], vrf: &str) -> Vec<Connected> {
+pub fn connected_of(interfaces: &[InterfaceConfig], vrf: &str) -> Vec<Connected> {
     let mut out = Vec::new();
     for interface in interfaces
         .iter()

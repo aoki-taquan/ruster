@@ -148,7 +148,12 @@ confd → 各プロセス: 確定
   受けた経路をribdへ送り手`frr`として渡す。kernelの経路表は使わない。FPMはTCPだけなので、`ruster-frr`は
   kernelのnetnsの`127.0.0.1:2620`で待ち、zebraの`frr`ユーザーのsocketからの接続だけを受ける。
 - BGPなどのTCPは、kernelで終端する（TUN経由）。
-- 設定は全体の設定の`[bgp]`（default VRFだけ）と、IS-ISとOSPFの`[isis]`、`[ospf]`、`[ospf6]`（[`overlay.md`](overlay.md)の6.）。`ruster-frr`は`confd/part/frr/part.sock`でモジュール`frr`を受け取り、
+- VRFごとのBGPは、FRRの`router bgp AS vrf vrf-<名前>`にする。`vrf-<名前>`はconfdがkernelに作るVRFのデバイスで、
+  bgpdはそこに結び付けて相手とつなぐ。zebraはそのVRFの経路をVRFのtable（名前から決まる番号、
+  `ruster_config::vrf_table`）でFPMへ出し、`ruster-frr`はtableからVRFを引いてribdのそのVRFの経路にする。
+  次の転送先のインターフェースは、そのVRFのインターフェースのプレフィックスから決める。ほかのtableの経路は
+  受けない。prefix-listとroute-mapはVRFごとに別の名前（`ruster-vrf-<名前>-…`）にする。
+- 設定は全体の設定の`[bgp]`（VRFごとのものは`[[bgp.vrf]]`）と、IS-ISとOSPFの`[isis]`、`[ospf]`、`[ospf6]`（[`overlay.md`](overlay.md)の6.）。`ruster-frr`は`confd/part/frr/part.sock`でモジュール`frr`を受け取り、
   FRRの`frr.conf`を全部書いて`frr-reload.py`で読ませる。運用者のファイル（`include`）は最後にそのまま足す。
   取り込みは全部受け、送り出しは`networks`だけにする（RFC 8212の明示的な方針。ある近隣の経路を別の近隣へ流さない）。
 - BGPだけのインターフェースはzebraへ教えない。confdがkernelのnetnsのTUNにルータのアドレスを付けるので、zebraは
@@ -313,7 +318,8 @@ FRRの代わりに経路デーモンのbird-rsを使うときの橋渡し役。�
 netnsの試験に、FRR、Kea、Unboundを実際に動かす構成を足す。今のnetnsの試験と同じくローカルで回し、CIには入れない。
 FRR、Kea、UnboundはUbuntuのパッケージを使う。
 
-- FRR: 隣のnetnsのFRRとBGPを張り、受けた経路でFEが転送する。
+- FRR: 隣のnetnsのFRRとBGPを張り、受けた経路でFEが転送する。VRFごとのBGPは、同じアドレスを使う二つのVRFで
+  それぞれの相手の経路がそのVRFにだけ入ることを確かめる（`netns-bgp-vrf.sh`）。
 - Kea: LANのホストがDHCPでアドレスを得て、WANへ出られる。DHCPv6も同じ。
 - Unbound: LANのホストが名前を引ける。
 - PPPoE: 隣のnetnsのPPPoEサーバ（`pppoe-server`）とセッションを張り、MAP-EやNATの外側として使う。

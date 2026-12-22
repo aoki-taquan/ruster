@@ -42,16 +42,7 @@ use ruster_proto::table::DEFAULT_VRF;
 
 use crate::Config;
 
-/// The kernel routing table of a VRF other than `default`: from a hash of its name
-/// (FNV-1a), above the tables Linux and distributions use.
-pub fn table(vrf: &str) -> u32 {
-    let mut hash: u32 = 0x811c_9dc5;
-    for byte in vrf.bytes() {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    1_000 + hash % 0x7fff_0000
-}
+pub use ruster_config::vrf_table as table;
 
 /// The interfaces of `config` that get a TAP device: enabled, running IS-IS or OSPF.
 fn tap_interfaces(config: &Config) -> Vec<&crate::InterfaceConfig> {
@@ -86,7 +77,7 @@ pub fn commands(config: &Config) -> Vec<Vec<String>> {
     let mut run = |args: &[&str]| out.push(args.iter().map(|a| (*a).to_owned()).collect());
     for (vrf, addresses) in &by_vrf {
         let tun = format!("rt-{vrf}");
-        let master = format!("vrf-{vrf}");
+        let master = ruster_config::vrf_device(vrf);
         if tun.len() > 15 || master.len() > 15 {
             continue;
         }
@@ -315,7 +306,7 @@ pub fn apply(config: &Config) -> Vec<String> {
             if name == default_tun || wanted_devices.contains(&name.as_str()) {
                 continue;
             }
-            let master = format!("vrf-{vrf}");
+            let master = ruster_config::vrf_device(vrf);
             for gone in [name.as_str(), master.as_str()] {
                 if !std::path::Path::new("/sys/class/net").join(gone).exists() {
                     continue;

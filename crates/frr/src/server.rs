@@ -125,6 +125,15 @@ impl Fpm {
         self.routes.set_connected(connected)
     }
 
+    /// Takes the VRFs with BGP and their interfaces' prefixes from confd's part;
+    /// the changes for ribd.
+    pub fn set_vrfs(
+        &mut self,
+        of_vrfs: &std::collections::BTreeMap<String, Vec<Connected>>,
+    ) -> Vec<Change> {
+        self.routes.set_vrfs(of_vrfs)
+    }
+
     /// Takes connections and frames, and keeps the timers. Returns the changes for
     /// ribd, whether anything moved, and when to come back.
     pub fn step(&mut self, now: u64) -> (Vec<Change>, bool, Option<u64>) {

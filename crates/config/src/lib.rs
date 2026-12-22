@@ -639,10 +639,10 @@ mod srv6;
 
 use serde::{Deserialize, Serialize};
 
-pub use bgp::BgpVrf;
 pub use bgp::{
     frr_part, parse_frr_part, tap_device, Bgp, BgpNeighbor, Connected, EvpnVni, Frr, TAP_PREFIX,
 };
+pub use bgp::{vrf_device, vrf_table, BgpVrf};
 pub use dhcp6::{link_local, Dhcp6, DHCP6_PREFERRED_LIFETIME, DHCP6_VALID_LIFETIME};
 pub use dhcp_client::{
     dhcp_client_part, parse_dhcp_client_part, DhcpClient, DHCP_CLIENT_PUNT_BURST,

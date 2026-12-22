@@ -56,7 +56,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ruster_config::{Bgp, Connected, Frr};
+use ruster_config::{BgpNeighbor, Connected, Frr};
 
 /// The first line of the file.
 pub const HEADER: &str =
@@ -76,13 +76,26 @@ pub fn config(frr: &Frr, include: &str, fpm_port: u16) -> Result<String, String>
     };
     let mut out = format!("{HEADER}\nfpm address 127.0.0.1{port}\nno fpm use-next-hop-groups\n");
     if let Some(bgp) = &frr.bgp {
-        if let Some(vrf) = bgp.vrf.first() {
-            return Err(format!(
-                "bgp vrf {:?}: BGP in a VRF is not taken yet",
-                vrf.name
-            ));
+        let instance = (bgp.asn, &*bgp.router_id, &*bgp.networks, &*bgp.neighbor);
+        router_bgp(&mut out, None, instance, &frr.connected)?;
+        for vrf in &bgp.vrf {
+            let name = &vrf.name;
+            let fits = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                && ruster_config::vrf_device(name).len() <= 15;
+            if !fits {
+                return Err(format!(
+                    "bgp vrf {name:?}: a VRF with BGP has a name of at most 11 letters, digits, \
+                     `-`, `_` and `.`"
+                ));
+            }
+            let connected = frr.vrf_connected.get(name).map_or(&[][..], |c| &c[..]);
+            let instance = (vrf.asn, &*vrf.router_id, &*vrf.networks, &*vrf.neighbor);
+            router_bgp(&mut out, Some(name), instance, connected)
+                .map_err(|error| format!("bgp vrf {name:?}: {error}"))?;
         }
-        router_bgp(&mut out, bgp, &frr.connected)?;
     }
     crate::isis_ospf::write(&mut out, frr)?;
     out.push_str(include);
@@ -105,13 +118,25 @@ fn link_local_for(neighbor: IpAddr, connected: &[Connected]) -> Option<std::net:
     })
 }
 
-fn router_bgp(out: &mut String, bgp: &Bgp, connected: &[Connected]) -> Result<(), String> {
-    let id: std::net::Ipv4Addr = bgp
-        .router_id
+/// Writes BGP of the default VRF, or of `vrf`: its prefix lists and route maps
+/// (named `ruster-…`, or `ruster-vrf-<vrf>-…`) and `router bgp`, which for a VRF
+/// names the VRF's device in the kernel ([`ruster_config::vrf_device`]).
+/// `connected` are the prefixes of that VRF's interfaces.
+fn router_bgp(
+    out: &mut String,
+    vrf: Option<&str>,
+    (asn, router_id, announced, peers): (u32, &str, &[String], &[BgpNeighbor]),
+    connected: &[Connected],
+) -> Result<(), String> {
+    let tag = match vrf {
+        Some(vrf) => format!("ruster-vrf-{vrf}"),
+        None => "ruster".to_owned(),
+    };
+    let id: std::net::Ipv4Addr = router_id
         .parse()
-        .map_err(|_| format!("router-id {:?} is not an IPv4 address", bgp.router_id))?;
+        .map_err(|_| format!("router-id {router_id:?} is not an IPv4 address"))?;
     let mut networks: [Vec<String>; 2] = Default::default();
-    for text in &bgp.networks {
+    for text in announced {
         let (address, len) = text
             .split_once('/')
             .and_then(|(a, l)| Some((a.parse::<IpAddr>().ok()?, l.parse::<u8>().ok()?)))
@@ -121,7 +146,7 @@ fn router_bgp(out: &mut String, bgp: &Bgp, connected: &[Connected]) -> Result<()
     }
     let mut neighbors: [Vec<IpAddr>; 2] = Default::default();
     let mut lines = String::new();
-    for neighbor in &bgp.neighbor {
+    for neighbor in peers {
         let address: IpAddr = neighbor
             .address
             .parse()
@@ -143,35 +168,47 @@ fn router_bgp(out: &mut String, bgp: &Bgp, connected: &[Connected]) -> Result<()
         for (at, prefix) in networks[family].iter().enumerate() {
             let _ = writeln!(
                 out,
-                "{keyword} prefix-list ruster-out-{list} seq {} permit {prefix}",
+                "{keyword} prefix-list {tag}-out-{list} seq {} permit {prefix}",
                 (at + 1) * 5
             );
         }
     }
-    out.push_str("route-map ruster-in permit 10\n set ipv6 next-hop prefer-global\nexit\n");
+    let _ = writeln!(
+        out,
+        "route-map {tag}-in permit 10\n set ipv6 next-hop prefer-global\nexit"
+    );
     if !networks[0].is_empty() {
-        out.push_str(
-            "route-map ruster-out permit 10\n match ip address prefix-list ruster-out-v4\nexit\n",
+        let _ = writeln!(
+            out,
+            "route-map {tag}-out permit 10\n match ip address prefix-list {tag}-out-v4\nexit"
         );
     }
-    out.push_str("route-map ruster-out deny 100\nexit\n");
+    let _ = writeln!(out, "route-map {tag}-out deny 100\nexit");
     // An IPv6 neighbor on the link is given the FE interface's link-local address as
     // the next hop, not the kernel's TUN device's, which only the kernel has.
     let mut out_map = Vec::new();
     for (at, address) in neighbors[1].iter().enumerate() {
         let link_local = link_local_for(*address, connected)
             .ok_or_else(|| format!("neighbor {address}: on no interface's prefix"))?;
-        let name = format!("ruster-out-v6-{}", at + 1);
+        let name = format!("{tag}-out-v6-{}", at + 1);
         if !networks[1].is_empty() {
             let _ = writeln!(
                 out,
-                "route-map {name} permit 10\n match ipv6 address prefix-list ruster-out-v6\n set ipv6 next-hop local {link_local}\nexit"
+                "route-map {name} permit 10\n match ipv6 address prefix-list {tag}-out-v6\n set ipv6 next-hop local {link_local}\nexit"
             );
         }
         let _ = writeln!(out, "route-map {name} deny 100\nexit");
         out_map.push(name);
     }
-    let _ = writeln!(out, "router bgp {}", bgp.asn);
+    match vrf {
+        Some(vrf) => {
+            let device = ruster_config::vrf_device(vrf);
+            let _ = writeln!(out, "router bgp {asn} vrf {device}");
+        }
+        None => {
+            let _ = writeln!(out, "router bgp {asn}");
+        }
+    }
     let _ = writeln!(out, " bgp router-id {id}");
     out.push_str(" no bgp default ipv4-unicast\n no bgp network import-check\n");
     out.push_str(&lines);
@@ -185,11 +222,11 @@ fn router_bgp(out: &mut String, bgp: &Bgp, connected: &[Connected]) -> Result<()
         }
         for (at, address) in neighbors[family].iter().enumerate() {
             let out_name = match family {
-                0 => "ruster-out",
-                _ => &out_map[at],
+                0 => format!("{tag}-out"),
+                _ => out_map[at].clone(),
             };
             let _ = writeln!(out, "  neighbor {address} activate");
-            let _ = writeln!(out, "  neighbor {address} route-map ruster-in in");
+            let _ = writeln!(out, "  neighbor {address} route-map {tag}-in in");
             let _ = writeln!(out, "  neighbor {address} route-map {out_name} out");
         }
         out.push_str(" exit-address-family\n");
@@ -250,8 +287,8 @@ impl Bridge {
     }
 
     /// Takes an `frr` part ([`ruster_config::frr_part`]), or refuses it with the
-    /// reason; the interfaces' prefixes in it, for the next hops.
-    pub fn take(&mut self, part: &str) -> Result<Vec<Connected>, String> {
+    /// reason; the part as read, for the interfaces' prefixes in it.
+    pub fn take(&mut self, part: &str) -> Result<Frr, String> {
         let frr = ruster_config::parse_frr_part(part)?;
         let include = match frr.bgp.as_ref().and_then(|b| b.include.first()) {
             Some(path) => read_include(path)?,
@@ -266,7 +303,7 @@ impl Bridge {
         // After a start, the command runs even for the file it finds: FRR may not
         // have applied it (ruster-frr may have stopped between the two).
         if self.took && before.as_deref() == Some(text.as_str()) {
-            return Ok(frr.connected);
+            return Ok(frr);
         }
         if before.as_deref() != Some(text.as_str()) {
             self.write(&text)?;
@@ -287,7 +324,7 @@ impl Bridge {
             return Err(error);
         }
         self.took = true;
-        Ok(frr.connected)
+        Ok(frr)
     }
 
     fn write(&self, text: &str) -> Result<(), String> {

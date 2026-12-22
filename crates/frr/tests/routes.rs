@@ -355,3 +355,112 @@ fn next_hops_through_a_tap_are_on_its_interface_link_local_ones_too() {
         "{changes:?}"
     );
 }
+
+/// The routes of a VRF with BGP come in the VRF's kernel table: they are ribd's
+/// routes of that VRF, their gateways are found among that VRF's prefixes, and
+/// they go when the VRF has no BGP any more.
+#[test]
+fn the_routes_of_a_vrf_s_table_are_that_vrf_s() {
+    let of = |interface: &str, prefix: &str| Connected {
+        interface: interface.into(),
+        prefix: prefix.into(),
+        link_local: "fe80::1".into(),
+    };
+    // red uses the default VRF's addresses over again.
+    let vrfs = std::collections::BTreeMap::from([
+        ("red".to_owned(), vec![of("r-red", "198.51.100.0/24")]),
+        ("blue".to_owned(), Vec::new()),
+    ]);
+    let in_table = |vrf: &str, prefix: &str, gateway: &str| Route {
+        table: ruster_config::vrf_table(vrf),
+        ..route(true, prefix, 16, Kind::Unicast, &[gateway])
+    };
+    let key_in = |vrf: &str, prefix: &str| Key::Route {
+        vrf: vrf.into(),
+        prefix: ip(prefix),
+        len: 16,
+    };
+    let mut routes = Routes::new();
+    routes.set_connected(&connected());
+    // Before the VRFs are known (zebra connected before confd's part came), a
+    // route of red's table is not given.
+    assert_eq!(
+        routes.take(&in_table("red", "10.1.0.0", "198.51.100.10")),
+        None
+    );
+    assert_eq!(routes.passed_over, 1);
+    // zebra sends a route once: it was held, and is given now that red is known.
+    assert_eq!(
+        routes.set_vrfs(&vrfs),
+        vec![Change::set(
+            key_in("red", "10.1.0.0"),
+            forward(&[("r-red", "198.51.100.10")])
+        )]
+    );
+    // The same prefix in the default VRF and in blue is another route. blue has
+    // no prefix the gateway is on: ribd resolves it.
+    let default = routes.take(&route(
+        true,
+        "10.1.0.0",
+        16,
+        Kind::Unicast,
+        &["198.51.100.10"],
+    ));
+    assert_eq!(
+        default,
+        Some(Change::set(
+            key("10.1.0.0", 16),
+            forward(&[("wan", "198.51.100.10")])
+        ))
+    );
+    let blue = routes.take(&in_table("blue", "10.1.0.0", "198.51.100.10"));
+    assert_eq!(
+        blue,
+        Some(Change::set(
+            key_in("blue", "10.1.0.0"),
+            Value::Route(RouteAction::Gateways(vec![ip("198.51.100.10")]))
+        ))
+    );
+    assert_eq!(routes.len(), 3);
+    // A delete in red's table takes only red's.
+    let gone = Route {
+        new: false,
+        ..in_table("red", "10.1.0.0", "198.51.100.10")
+    };
+    assert_eq!(
+        routes.take(&gone),
+        Some(Change::delete(key_in("red", "10.1.0.0")))
+    );
+    routes.take(&in_table("red", "10.2.0.0", "198.51.100.10"));
+    // red's prefix moves to another interface: its route is given again.
+    let moved = std::collections::BTreeMap::from([
+        ("red".to_owned(), vec![of("r-red2", "198.51.100.0/24")]),
+        ("blue".to_owned(), Vec::new()),
+    ]);
+    assert_eq!(
+        routes.set_vrfs(&moved),
+        vec![Change::set(
+            key_in("red", "10.2.0.0"),
+            forward(&[("r-red2", "198.51.100.10")])
+        )]
+    );
+    // Without BGP in red, its routes go and its table is passed over again; the
+    // others stay.
+    let only_blue = std::collections::BTreeMap::from([("blue".to_owned(), Vec::new())]);
+    assert_eq!(
+        routes.set_vrfs(&only_blue),
+        vec![Change::delete(key_in("red", "10.2.0.0"))]
+    );
+    assert_eq!(routes.len(), 2);
+    assert_eq!(
+        routes.take(&in_table("red", "10.3.0.0", "198.51.100.10")),
+        None
+    );
+    // Stale routes of every VRF are swept, each as its own VRF's; red's, which
+    // ribd does not have, without a word.
+    routes.mark_stale();
+    let swept = routes.sweep();
+    assert_eq!(swept.len(), 2, "{swept:?}");
+    assert!(swept.contains(&Change::delete(key_in("blue", "10.1.0.0"))));
+    assert!(swept.contains(&Change::delete(key("10.1.0.0", 16))));
+}

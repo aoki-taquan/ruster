@@ -1,5 +1,7 @@
 //! `[bgp]`: BGP, which the routing daemon speaks and its bridge configures.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use ruster_proto::table::DEFAULT_VRF;
@@ -213,8 +215,36 @@ pub struct Frr {
     pub ospf: Option<Ospf>,
     pub ospf6: Option<Ospf>,
     pub connected: Vec<Connected>,
+    /// The same for each VRF with BGP ([`BgpVrf`]), by its name.
+    pub vrf_connected: BTreeMap<String, Vec<Connected>>,
     /// The router's EVPN VNIs (for `ruster-bird`; `ruster-frr` gets none).
     pub evpn: Vec<EvpnVni>,
+}
+
+/// The kernel routing table of a VRF other than `default`: from a hash of its name
+/// (FNV-1a), above the tables Linux and distributions use. confd makes the VRF's
+/// device with it, and the routing daemon's routes of the VRF carry it.
+pub fn vrf_table(vrf: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in vrf.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    1_000 + hash % 0x7fff_0000
+}
+
+/// The name of a VRF's device in the kernel's namespace, which the routing
+/// daemon knows the VRF by.
+pub fn vrf_device(vrf: &str) -> String {
+    format!("vrf-{vrf}")
+}
+
+/// The prefixes of one VRF's interfaces in the part.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VrfPart {
+    name: String,
+    connected: Vec<Connected>,
 }
 
 /// The part of the lock form that `ruster-frr` takes.
@@ -231,12 +261,15 @@ struct FrrPart {
     ospf6: Vec<Ospf>,
     connected: Vec<Connected>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vrf: Vec<VrfPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     evpn: Vec<EvpnVni>,
 }
 
 /// `ruster-frr`'s part of the lock form as TOML text: `version = 1`, `bgp`, `isis`,
-/// `ospf` and `ospf6` (each none or one) and `connected`, the prefixes of the
-/// default VRF's interfaces that confd worked out from them.
+/// `ospf` and `ospf6` (each none or one), `connected`, the prefixes of the
+/// default VRF's interfaces that confd worked out from them, and `vrf`, the same
+/// for each VRF with BGP (`name` and `connected`).
 pub fn frr_part(frr: &Frr) -> String {
     let part = FrrPart {
         version: VERSION,
@@ -245,6 +278,14 @@ pub fn frr_part(frr: &Frr) -> String {
         ospf: frr.ospf.iter().cloned().collect(),
         ospf6: frr.ospf6.iter().cloned().collect(),
         connected: frr.connected.clone(),
+        vrf: frr
+            .vrf_connected
+            .iter()
+            .map(|(name, connected)| VrfPart {
+                name: name.clone(),
+                connected: connected.clone(),
+            })
+            .collect(),
         evpn: frr.evpn.clone(),
     };
     toml::to_string(&part).expect("the lock form is plain TOML")
@@ -266,6 +307,11 @@ pub fn parse_frr_part(text: &str) -> Result<Frr, String> {
         ospf: one("ospf", part.ospf)?,
         ospf6: one("ospf6", part.ospf6)?,
         connected: part.connected,
+        vrf_connected: part
+            .vrf
+            .into_iter()
+            .map(|vrf| (vrf.name, vrf.connected))
+            .collect(),
         evpn: part.evpn,
     })
 }

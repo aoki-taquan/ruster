@@ -146,7 +146,7 @@ FEとCEの基本:
 | Unboundの橋渡し役 | unbound `lib.rs`。DNSはUnboundが行う | unbound `tests/unbound.rs`（access-controlは聞くプレフィックスだけ、上流の順、断られたら元のファイルへ戻す） | `dns`、`dhcpc`、`pppoed` |
 | Keaの橋渡し役とDHCPv4のリレー | kea `relay.rs`、`settings.rs`。giaddrが入っているものとoption 82が付いているものは捨てる。hopsの上限は4 | kea `tests/relay.rs`の`a_request_gets_giaddr_a_hop_and_the_circuit`（バイト単位。option 82はEndの直前）、`a_request_at_the_hops_threshold_is_relayed`、`requests_that_cannot_be_relayed_are_dropped`、`a_reply_goes_to_the_client_without_option_82`、`option_82_is_taken_out_of_a_reply_wherever_it_is`、`a_request_that_option_82_would_make_too_long_is_relayed_without_it`、`a_reply_is_broadcast_when_the_client_asks_or_has_no_address` | `dhcp` |
 | DHCPv6のリレー | kea `relay6.rs`、`settings6.rs`。他のリレーからのRelay-forwardは捨てる（hop-countは常に0） | kea `tests/relay6.rs`の`a_client_message_is_relayed_with_the_link_and_the_client`（Relay-forwardの型12、hop-count、link-address、peer-address、Interface-Id、option 79）、`every_client_message_type_is_relayed_unchanged`、`a_relay_reply_goes_to_the_client`、`every_server_to_client_type_is_passed_to_the_client`、`a_relay_reply_for_another_link_or_broken_is_dropped` | `dhcp6` |
-| FRRの橋渡し役（FPM、BGP、IS-IS、OSPF） | frr `fpm.rs`、`routes.rs`、`server.rs`、`conf.rs`、confd `bgp.rs`。FPMの枠はFRRの形でRFCではない。中はnetlinkの経路のメッセージ。main tableだけ。RTA_NH_IDは断る | frr `tests/fpm.rs`（FRR 10.5の実際のフレーム、`the_fpm_length_counts_its_own_four_bytes`、`attributes_are_aligned_to_four_bytes_and_unknown_ones_are_passed_over`、`ipv6_routes_with_rtnexthops_and_deletes`、`rtm_type_and_rta_table_take_linux_s_values`、`lengths_that_do_not_fit_are_refused`）、`tests/routes.rs`、`tests/server.rs`、`tests/conf.rs`（明示のpolicy）。confd `tests/bgp.rs`（AS 0、23456、4294967295は断る） | `bgp`、`isis`、`ospf` |
+| FRRの橋渡し役（FPM、BGP、IS-IS、OSPF） | frr `fpm.rs`、`routes.rs`、`server.rs`、`conf.rs`、confd `bgp.rs`。FPMの枠はFRRの形でRFCではない。中はnetlinkの経路のメッセージ。main tableと、BGPのあるVRFのtable。RTA_NH_IDは断る | frr `tests/fpm.rs`（FRR 10.5の実際のフレーム、`the_fpm_length_counts_its_own_four_bytes`、`attributes_are_aligned_to_four_bytes_and_unknown_ones_are_passed_over`、`ipv6_routes_with_rtnexthops_and_deletes`、`rtm_type_and_rta_table_take_linux_s_values`、`lengths_that_do_not_fit_are_refused`）、`tests/routes.rs`、`tests/server.rs`、`tests/conf.rs`（明示のpolicy）。confd `tests/bgp.rs`（AS 0、23456、4294967295は断る）。VRFごとのBGPはfrr `tests/routes.rs`の`the_routes_of_a_vrf_s_table_are_that_vrf_s`、`tests/conf.rs`の`bgp_in_a_vrf_is_written_with_the_vrf_s_device`、netns `bgp-vrf` | `bgp`、`isis`、`ospf` |
 | PPPoEの制御: Discovery | pppoed `discovery.rs`。待ちは2秒から32秒まで倍に | pppoed `tests/discovery.rs`の`codes_and_tags_are_those_of_rfc_2516`、`hand_built_pado_gives_the_padr_byte_for_byte`（PADIからPADTまで手で組んだバイト列。Host-Uniq、AC-Cookie、Relay-Session-Idを返す）、PADIとPADRの送り直し、合わない申し出を捨てる | `pppoed`、`pppoe-nat` |
 | PPPoEの制御: LCPと状態機械 | pppoed `fsm.rs`、`lcp.rs`、`session.rs`。PassiveとRestartの選択肢は無い | pppoed `tests/fsm.rs`の`every_cell_of_the_rfc_1661_transition_table`（遷移表の125の欄の動作と次の状態）、`limits_are_those_of_rfc_1661`（3秒、Max-Terminate 2、Max-Configure 10、Max-Failure 5）。`tests/lcp.rs`（MRU 1492、Magic-Numberのloopback、Echo、Protocol-Reject）。`tests/ppp.rs`の`protocol_numbers_and_codes_are_those_of_the_rfcs` | `pppoed`、`pppoe-nat` |
 | PPPoEの制御: PAPとCHAP | pppoed `auth.rs`。PAPは10回まで | pppoed `tests/auth.rs`（PAPのRequestのバイト、CHAP MD5を固定の値と比べる、Success/Failureは最後のidだけ） | `pppoed`、`pppoe-nat` |
@@ -168,7 +168,8 @@ netnsの試験は29本で、全部をAF_XDPとAF_PACKETの両方で回す（`scr
 charterの「作るもの」のうち、まだ無いもの。次の順に作る。家庭や拠点の回線ですぐ要るものが先、
 形を決める必要があるものが後。
 
-1. VRFごとのBGP。
+1. bird-rsでのVRFごとのBGP（FRRでは動く）。bird-rsの`protocol ruster`は一つのVRFの経路しか渡せないので、
+   bird-rsの側を先に変える必要がある。
 2. 外から設定を入れるAPIと、数を外の監視のソフトへ出す仕組み。形と相手のソフトをownerと決めてから作る。
 3. AF_XDPで3826を超えるMTU。UMEMの1区画（4096バイト）に入らないフレームを運ぶには、複数の区画に
    またがる受け渡しか大きい区画が要り、unsafeの部分を作り直すことになる。

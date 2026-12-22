@@ -146,7 +146,7 @@ DHCPとPPPoE（`default-route = true`）は、既定の経路も受けます。�
 
 ## VRF
 
-インターフェースと経路に`vrf`を書くと、別の経路表に分かれます。省略すると`default`です。`[nat]`、`[[firewall]]`、`[bgp]`、`[isis]`、`[ospf]`は`default`だけで働きます。
+インターフェースと経路に`vrf`を書くと、別の経路表に分かれます。省略すると`default`です。`[nat]`、`[[firewall]]`、`[isis]`、`[ospf]`は`default`だけで働きます。BGPは`[[bgp.vrf]]`でVRFごとに動かせます（FRRのとき）。
 
 ```toml
 [[interface]]
@@ -286,6 +286,19 @@ remote-as = 65002
 ```
 
 ここに無いBGPの設定（直結していない相手など）は、`include`で指すファイルに、選んだデーモンの書き方でそのまま書きます。
+
+`default`でないVRFのBGPは`[[bgp.vrf]]`に書きます。相手も経路もVRFごとに別で、VRFの間で経路は渡りません。`as`を省くと`[bgp]`のAS番号、`router-id`を省くとそのVRFの最初のIPv4アドレスです。`routing-daemon`がFRRのときだけ使え、bird-rsでは断ります。`include`のファイルでVRFのBGPに設定を足すときは（`[[bgp.vrf]]`に書いたVRFに限ります）、kernelでの名前（`vrf-<名前>`）で`router bgp 65010 vrf vrf-mgmt`と書きます。
+
+```toml
+[[bgp.vrf]]
+name = "mgmt"
+as = 65010
+networks = ["192.168.0.0/24"]
+
+[[bgp.vrf.neighbor]]
+address = "192.168.0.10"
+remote-as = 65020
+```
 
 EVPNは[`evpn-vxlan.toml`](../examples/evpn-vxlan.toml)を見てください。SRv6（`[srv6]`）とMAP-E（`[map-e]`）の項目は、`crates/config`の説明にあります。
 

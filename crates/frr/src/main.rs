@@ -105,13 +105,14 @@ fn run() -> Result<(), String> {
                 Asked::Take(part) => part,
             };
             match bridge.take(part) {
-                Ok(connected) => {
+                Ok(part) => {
                     if !written {
                         written = true;
                         eprintln!("ruster-frr: wrote FRR's configuration");
                         daemon::notify("READY=1");
                     }
-                    changes.extend(fpm.set_connected(&connected));
+                    changes.extend(fpm.set_connected(&part.connected));
+                    changes.extend(fpm.set_vrfs(&part.vrf_connected));
                     Ok(String::new())
                 }
                 Err(error) => {
