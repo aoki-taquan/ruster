@@ -183,6 +183,19 @@ pub enum Key {
 }
 
 /// The value of one entry.
+/// What an interface lowers the MSS of TCP connections to (`ruster-if-ip`
+/// `tcp-mss`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TcpMss {
+    /// Not lowered.
+    #[default]
+    Off,
+    /// To what the interface carries, less the IP and TCP headers.
+    Auto,
+    /// To this for IPv4, and 20 less for IPv6. Never 0.
+    Limit(u16),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Interface {
@@ -198,6 +211,8 @@ pub enum Value {
         tunnel: Option<Tunnel>,
         /// For a PPPoE session, where it runs.
         pppoe: Option<Pppoe>,
+        /// Whether the MSS of the TCP connections opened through it is lowered.
+        tcp_mss: TcpMss,
     },
     Address {
         prefix_len: u8,
@@ -1035,6 +1050,12 @@ impl Change {
                     Value::Interface { mtu, .. } if *mtu < MIN_MTU => {
                         return Err(ModelError::Invalid("mtu"));
                     }
+                    Value::Interface {
+                        tcp_mss: TcpMss::Limit(0),
+                        ..
+                    } => {
+                        return Err(ModelError::Invalid("tcp-mss"));
+                    }
                     Value::EvpnMac { vtep } if !tunnel_end(*vtep) => {
                         return Err(ModelError::Invalid("EVPN VTEP"));
                     }
@@ -1734,9 +1755,11 @@ fn encode_value(value: &Value, e: &mut Encoder<'_>) {
             vlan,
             tunnel,
             pppoe,
+            tcp_mss,
         } => {
             let named = vrf != DEFAULT_VRF;
             let members = 3
+                + u64::from(*tcp_mss != TcpMss::Off)
                 + u64::from(named)
                 + if vlan.is_some() { 2 } else { 0 }
                 + if tunnel.is_some() { 2 } else { 0 }
@@ -1771,6 +1794,17 @@ fn encode_value(value: &Value, e: &mut Encoder<'_>) {
                     .u64(u64::from(pppoe.session))
                     .u64(sid::INTERFACE_PPPOE_PEER - sid::INTERFACE)
                     .text(&format_mac(&pppoe.peer));
+            }
+            match tcp_mss {
+                TcpMss::Off => {}
+                TcpMss::Auto => {
+                    e.u64(sid::INTERFACE_TCP_MSS_AUTO - sid::INTERFACE)
+                        .bool(true);
+                }
+                TcpMss::Limit(limit) => {
+                    e.u64(sid::INTERFACE_TCP_MSS_LIMIT - sid::INTERFACE)
+                        .u64(u64::from(*limit));
+                }
             }
         }
         Value::Address { prefix_len } => {
@@ -2207,6 +2241,7 @@ fn decode_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelError> {
     let mut pppoe_parent = None;
     let mut pppoe_session = None;
     let mut pppoe_peer = None;
+    let mut tcp_mss = None;
     let mut tunnel_remote = None;
     let mut prefix_len = None;
     let mut action = None;
@@ -2249,6 +2284,20 @@ fn decode_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelError> {
             }
             sid::INTERFACE_PPPOE_PEER if table == sid::INTERFACE => {
                 put(&mut pppoe_peer, parse_mac(d.text()?)?)?;
+            }
+            // One of the two, and `auto` only as true: left out means not lowered.
+            sid::INTERFACE_TCP_MSS_AUTO if table == sid::INTERFACE => {
+                if !d.bool()? {
+                    return Err(ModelError::Invalid("tcp-mss"));
+                }
+                put(&mut tcp_mss, TcpMss::Auto)?;
+            }
+            sid::INTERFACE_TCP_MSS_LIMIT if table == sid::INTERFACE => {
+                let limit = u16::try_from(d.u64()?)
+                    .ok()
+                    .filter(|&limit| limit != 0)
+                    .ok_or(ModelError::Invalid("tcp-mss"))?;
+                put(&mut tcp_mss, TcpMss::Limit(limit))?;
             }
             sid::INTERFACE_TUNNEL_LOCAL if table == sid::INTERFACE => {
                 put(&mut tunnel_local, parse_ipv6(d.text()?)?)?;
@@ -2332,6 +2381,7 @@ fn decode_value(table: u64, d: &mut Decoder<'_>) -> Result<Value, ModelError> {
                     ))
                 }
             },
+            tcp_mss: tcp_mss.unwrap_or_default(),
         }),
         sid::ADDRESS => Ok(Value::Address {
             prefix_len: prefix_len.ok_or(ModelError::Missing("prefix-length"))?,
@@ -2720,9 +2770,10 @@ pub fn entry_line(key: &Key, value: &Value) -> Option<String> {
                 vlan,
                 tunnel,
                 pppoe,
+                tcp_mss,
             },
         ) => format!(
-            "interface {name} {} mac {} mtu {mtu} vrf {vrf}{}{}{}",
+            "interface {name} {} mac {} mtu {mtu} vrf {vrf}{}{}{}{}",
             if *enabled { "up" } else { "down" },
             format_mac(mac),
             vlan.as_ref()
@@ -2740,7 +2791,12 @@ pub fn entry_line(key: &Key, value: &Value) -> Option<String> {
                     p.parent,
                     format_mac(&p.peer)
                 ))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            match tcp_mss {
+                TcpMss::Off => String::new(),
+                TcpMss::Auto => " tcp-mss auto".to_owned(),
+                TcpMss::Limit(limit) => format!(" tcp-mss {limit}"),
+            }
         ),
         (Key::Address { interface, address }, Value::Address { prefix_len }) => {
             format!("address {interface} {address}/{prefix_len}")

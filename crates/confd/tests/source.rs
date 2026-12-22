@@ -190,6 +190,7 @@ fn fe_with_old_entry() -> Server {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     )])
     .unwrap();

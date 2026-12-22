@@ -41,6 +41,7 @@ fn every_table_round_trips() {
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         ),
         Change::set(
@@ -329,6 +330,7 @@ fn encode_refuses_what_decode_would_refuse() {
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         ),
         Change::set(
@@ -521,6 +523,7 @@ fn vrf_binding_and_lookup_vrf_round_trip() {
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         ),
         Change::set(
@@ -546,6 +549,7 @@ fn vrf_binding_and_lookup_vrf_round_trip() {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     let mut payload = Vec::new();
@@ -584,6 +588,7 @@ fn vlan_sub_interfaces_round_trip_and_are_checked() {
                 }),
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         )
     };
@@ -682,6 +687,7 @@ fn tunnel_interfaces_round_trip_and_are_checked() {
                     remote: remote.parse().unwrap(),
                 }),
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         )
     };
@@ -769,6 +775,7 @@ fn a_pppoe_interface_round_trips_and_is_checked() {
                     session,
                     peer,
                 }),
+                tcp_mss: Default::default(),
             },
         )
     };
@@ -804,6 +811,7 @@ fn a_pppoe_interface_round_trips_and_is_checked() {
             vlan: None,
             tunnel: None,
             pppoe: Some(session),
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(
@@ -2084,5 +2092,76 @@ fn a_static_nat_mapping_round_trips_and_bad_ones_are_refused() {
         mapping(Protocol::Udp, [127, 0, 0, 1], 53, 53),
     ] {
         assert!(bad.validate().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_interface_s_tcp_mss_round_trips_and_is_checked() {
+    use ruster_proto::table::TcpMss;
+    let interface = |tcp_mss| {
+        Change::set(
+            Key::Interface { name: "ppp".into() },
+            Value::Interface {
+                enabled: true,
+                mac: [2, 0, 0, 0, 0, 8],
+                mtu: 1492,
+                vrf: DEFAULT_VRF.into(),
+                vlan: None,
+                tunnel: None,
+                pppoe: None,
+                tcp_mss,
+            },
+        )
+    };
+    for tcp_mss in [
+        TcpMss::Off,
+        TcpMss::Auto,
+        TcpMss::Limit(1),
+        TcpMss::Limit(1414),
+    ] {
+        let change = interface(tcp_mss);
+        assert!(change.validate().is_ok());
+        assert_eq!(round_trip(&change), change);
+    }
+    assert_eq!(
+        interface(TcpMss::Limit(0)).validate(),
+        Err(ModelError::Invalid("tcp-mss"))
+    );
+    // On the wire: `auto` only as true, a limit from 1 to 65535, and not both.
+    let with = |members: u64, f: &dyn Fn(&mut Encoder<'_>)| {
+        encoded(|e| {
+            e.map(1)
+                .array(2)
+                .u64(sid::INTERFACE)
+                .text("ppp")
+                .map(1 + members)
+                .u64(sid::INTERFACE_PHYS_ADDRESS - sid::INTERFACE)
+                .text("02:00:00:00:00:08");
+            f(e);
+        })
+    };
+    let auto = sid::INTERFACE_TCP_MSS_AUTO - sid::INTERFACE;
+    let limit = sid::INTERFACE_TCP_MSS_LIMIT - sid::INTERFACE;
+    let good = with(1, &|e| {
+        e.u64(limit).u64(1414);
+    });
+    assert!(decode_bytes(&good).is_ok());
+    type Members<'a> = &'a dyn Fn(&mut Encoder<'_>);
+    let bad: [(u64, Members<'_>); 4] = [
+        (1, &|e| {
+            e.u64(auto).bool(false);
+        }),
+        (1, &|e| {
+            e.u64(limit).u64(0);
+        }),
+        (1, &|e| {
+            e.u64(limit).u64(65_536);
+        }),
+        (2, &|e| {
+            e.u64(auto).bool(true).u64(limit).u64(1414);
+        }),
+    ];
+    for (members, f) in bad {
+        assert!(decode_bytes(&with(members, f)).is_err());
     }
 }

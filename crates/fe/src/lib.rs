@@ -2694,6 +2694,7 @@ fn outer_snapshot<'t>(
         .with_srv6(&tables.srv6)
         .with_overlays(&tables.overlays)
         .with_pppoe(&tables.pppoe)
+        .with_tcp_mss(&tables.tcp_mss)
         .with_kernel_ingress(&tables.kernel)
         .with_kernel_ingress_bits(kernel_bits)
         .with_punt_frames(punt_frames)

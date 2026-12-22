@@ -83,6 +83,8 @@
 - ICMP Redirectを送るか
 - ICMP Unreachableを送るか
 - 届いたARP/NDをneighdへ渡すか（無効にするとこのインターフェースでは近隣を学ばない）
+- TCPのMSSを下げるか（`tcp-mss`）: 書かなければ下げない。`auto`（真だけ）ならそのインターフェースが運べる大きさに
+  合わせ、`limit`ならその数（IPv4の値。IPv6は20小さい）に下げる。どちらか一方だけ
 
 ## 経路（`ruster-fib`）
 

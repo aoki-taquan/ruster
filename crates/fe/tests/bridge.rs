@@ -135,6 +135,7 @@ fn iface(name: &str, mac: [u8; 6], vlan: Option<Vlan>) -> Change {
             vlan,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     )
 }
@@ -445,6 +446,7 @@ fn links_follow_the_ports_and_a_disabled_interface_is_down() {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     );
     assert_eq!(bench.patch_config(&[disabled]), Code::CHANGED);

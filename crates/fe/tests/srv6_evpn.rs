@@ -157,6 +157,7 @@ fn iface(name: &str, mac: [u8; 6]) -> Change {
             vlan: None,
             tunnel: None,
             pppoe: None,
+            tcp_mss: Default::default(),
         },
     )
 }

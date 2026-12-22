@@ -930,6 +930,7 @@ impl Confd {
                             peer,
                         },
                     ),
+                    tcp_mss: Default::default(),
                 },
             );
             // A bridge member has no address, not even a link-local one.

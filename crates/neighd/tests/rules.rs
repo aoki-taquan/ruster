@@ -54,6 +54,7 @@ impl Lab {
                         vlan: None,
                         tunnel: None,
                         pppoe: None,
+                        tcp_mss: Default::default(),
                     },
                 ),
                 Change::set(
@@ -204,6 +205,7 @@ fn a_silent_fe_does_not_stop_neighd_from_serving_resolve_requests() {
                     vlan: None,
                     tunnel: None,
                     pppoe: None,
+                    tcp_mss: Default::default(),
                 },
             ),
             Change::set(

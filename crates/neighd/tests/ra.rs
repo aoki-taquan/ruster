@@ -32,6 +32,7 @@ fn tables(lan_enabled: bool) -> Vec<Change> {
                 vlan: None,
                 tunnel: None,
                 pppoe: None,
+                tcp_mss: Default::default(),
             },
         )
     };
