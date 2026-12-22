@@ -261,3 +261,68 @@ fn an_evpn_neighbor_needs_bird_rs_and_one_vni_and_the_bird_part_has_it() {
     let got: Vec<u32> = part.evpn.iter().map(|v| v.vni).collect();
     assert_eq!(got, [100]);
 }
+
+/// `[[bgp.vrf]]` is checked against its own VRF's interfaces.
+#[test]
+fn bgp_in_a_vrf_is_checked_against_that_vrf() {
+    let vrf = |name: &str, top: &str, address: &str| {
+        format!(
+            "{WAN}\n[bgp]\nas = 65001\n\n[[bgp.vrf]]\nname = \"{name}\"\n{top}\n\
+             [[bgp.vrf.neighbor]]\naddress = \"{address}\"\nremote-as = 65002\n"
+        )
+    };
+    let config = file::parse(&vrf("red", "networks = [\"10.4.0.0/24\"]\n", "10.4.0.10")).unwrap();
+    let bgp = config.bgp.as_ref().unwrap();
+    assert_eq!(bgp.vrf[0].name, "red");
+    assert_eq!(bgp.vrf[0].router_id, "10.4.0.1");
+    // The default VRF's address is someone else's in red, and red's is in default.
+    assert!(file::parse(&vrf("red", "", "198.51.100.1")).is_ok());
+    assert!(file::parse(&bgp_text("", "address = \"10.4.0.1\"\nremote-as = 1\n")).is_ok());
+    for (name, top, address, error) in [
+        ("red", "", "10.4.0.1", "one of the router's addresses"),
+        (
+            "red",
+            "",
+            "10.4.0.255",
+            "broadcast address of a subnet of the VRF red",
+        ),
+        ("red", "as = 0\n", "10.4.0.10", "as must not be 0"),
+        ("red", "router-id = \"0.0.0.0\"\n", "10.4.0.10", "router-id"),
+        (
+            "red",
+            "networks = [\"10.4.0.1/24\"]\n",
+            "10.4.0.10",
+            "host bits",
+        ),
+        (
+            "default",
+            "router-id = \"1.1.1.1\"\n",
+            "10.4.0.10",
+            "is [bgp] itself",
+        ),
+        (
+            "blue",
+            "router-id = \"1.1.1.1\"\n",
+            "10.4.0.10",
+            "no interface is in this VRF",
+        ),
+    ] {
+        let got = file::parse(&vrf(name, top, address)).unwrap_err();
+        assert!(got.contains("bgp vrf") && got.contains(error), "{got}");
+    }
+    let twice = format!(
+        "{}\n[[bgp.vrf]]\nname = \"red\"\n",
+        vrf("red", "", "10.4.0.10")
+    );
+    assert!(file::parse(&twice).unwrap_err().contains("given twice"));
+    let evpn = format!("{}evpn = true\n", vrf("red", "", "10.4.0.10"));
+    let got = file::parse(&evpn).unwrap_err();
+    assert!(
+        got.contains("evpn is for the neighbors of the default VRF"),
+        "{got}"
+    );
+}
+
+fn bgp_text(top: &str, neighbor: &str) -> String {
+    bgp(top, neighbor)
+}

@@ -1,5 +1,6 @@
-//! Checks `[[bgp]]` of the lock form: BGP in the default VRF, which FRR's bgpd
-//! speaks. confd hands it to `ruster-frr` in the `frr` part ([`crate::part`]) with
+//! Checks `[[bgp]]` of the lock form: BGP in the default VRF and, each apart, in
+//! the VRFs of `[[bgp.vrf]]`, which the routing daemon speaks. confd hands it to
+//! the daemon's bridge in its part ([`crate::part`]) with
 //! the prefixes of the default VRF's interfaces ([`connected`]), from which
 //! `ruster-frr` finds the interface of each next hop FRR gives.
 //!
@@ -13,7 +14,7 @@
 //! - RFC 4760: a session carries the unicast routes of its neighbor's address family
 //!   (IPv4 or IPv6).
 //!
-//! Deviations: only the default VRF; link-local IPv6 neighbors are not taken, since
+//! Deviations: link-local IPv6 neighbors are not taken, since
 //! ribd could not tell the link of their next hops. A neighbor off the links
 //! (multihop) is taken; its session settings (`ebgp-multihop`) go in the operator's
 //! include file.
@@ -21,7 +22,7 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
-use ruster_config::{Bgp, Connected};
+use ruster_config::{Bgp, BgpNeighbor, Connected};
 use ruster_proto::table::{network, DEFAULT_VRF};
 
 use crate::InterfaceConfig;
@@ -29,6 +30,8 @@ use crate::InterfaceConfig;
 /// The most neighbors and announced prefixes.
 const NEIGHBORS_MAX: usize = 64;
 const NETWORKS_MAX: usize = 256;
+/// The most VRFs with BGP, besides the default one.
+const VRFS_MAX: usize = 32;
 /// The longest description FRR takes.
 const DESCRIPTION_MAX: usize = 80;
 /// The longest include path.
@@ -36,7 +39,8 @@ const PATH_MAX: usize = 4_096;
 /// AS_TRANS (RFC 6793).
 const AS_TRANS: u32 = 23_456;
 
-/// Checks `bgp` (none or one) against the interfaces.
+/// Checks `bgp` (none or one) against the interfaces: the default VRF's, and
+/// each of its VRFs' against that VRF's interfaces.
 pub(crate) fn check(
     entries: Vec<Bgp>,
     interfaces: &[InterfaceConfig],
@@ -48,27 +52,38 @@ pub(crate) fn check(
         return Ok(None);
     };
     let at = "bgp";
-    check_as(at, "as", bgp.asn)?;
-    let id: Ipv4Addr = bgp
-        .router_id
-        .parse()
-        .map_err(|_| format!("{at}: router-id must be an IPv4 address"))?;
-    if id.is_unspecified() {
-        return Err(format!("{at}: router-id must not be 0.0.0.0"));
+    check_instance(
+        at,
+        DEFAULT_VRF,
+        (bgp.asn, &bgp.router_id, &bgp.networks, &bgp.neighbor),
+        interfaces,
+    )?;
+    if bgp.vrf.len() > VRFS_MAX {
+        return Err(format!("{at}: give at most {VRFS_MAX} VRFs"));
     }
-    if bgp.networks.len() > NETWORKS_MAX {
-        return Err(format!("{at}: give at most {NETWORKS_MAX} networks"));
-    }
-    let mut networks = BTreeSet::new();
-    for text in &bgp.networks {
-        let (address, len) = crate::file::prefix(text)
-            .filter(|&(a, len)| network(a, len) == a && unicast(a))
-            .ok_or_else(|| {
-                format!("{at}: network {text:?} must be a unicast prefix with no host bits")
-            })?;
-        if !networks.insert((address, len)) {
-            return Err(format!("{at}: network {text:?} is given twice"));
+    let mut seen = BTreeSet::new();
+    for vrf in &bgp.vrf {
+        let at = format!("bgp vrf {:?}", vrf.name);
+        if vrf.name == DEFAULT_VRF {
+            return Err(format!("{at}: the default VRF's BGP is [bgp] itself"));
         }
+        if !interfaces.iter().any(|i| i.vrf == vrf.name) {
+            return Err(format!("{at}: no interface is in this VRF"));
+        }
+        if !seen.insert(&vrf.name) {
+            return Err(format!("{at}: given twice"));
+        }
+        if vrf.neighbor.iter().any(|n| n.evpn) {
+            return Err(format!(
+                "{at}: evpn is for the neighbors of the default VRF"
+            ));
+        }
+        check_instance(
+            &at,
+            &vrf.name,
+            (vrf.asn, &vrf.router_id, &vrf.networks, &vrf.neighbor),
+            interfaces,
+        )?;
     }
     match bgp.include.as_slice() {
         [] => {}
@@ -85,13 +100,44 @@ pub(crate) fn check(
         }
         _ => return Err(format!("{at}: include takes at most one path")),
     }
-    if bgp.neighbor.len() > NEIGHBORS_MAX {
+    Ok(Some(bgp))
+}
+
+/// Checks the AS number, router ID, networks and neighbors of BGP in `vrf`.
+fn check_instance(
+    at: &str,
+    vrf: &str,
+    (asn, router_id, networks, neighbors): (u32, &str, &[String], &[BgpNeighbor]),
+    interfaces: &[InterfaceConfig],
+) -> Result<(), String> {
+    check_as(at, "as", asn)?;
+    let id: Ipv4Addr = router_id
+        .parse()
+        .map_err(|_| format!("{at}: router-id must be an IPv4 address"))?;
+    if id.is_unspecified() {
+        return Err(format!("{at}: router-id must not be 0.0.0.0"));
+    }
+    if networks.len() > NETWORKS_MAX {
+        return Err(format!("{at}: give at most {NETWORKS_MAX} networks"));
+    }
+    let mut given = BTreeSet::new();
+    for text in networks {
+        let (address, len) = crate::file::prefix(text)
+            .filter(|&(a, len)| network(a, len) == a && unicast(a))
+            .ok_or_else(|| {
+                format!("{at}: network {text:?} must be a unicast prefix with no host bits")
+            })?;
+        if !given.insert((address, len)) {
+            return Err(format!("{at}: network {text:?} is given twice"));
+        }
+    }
+    if neighbors.len() > NEIGHBORS_MAX {
         return Err(format!("{at}: give at most {NEIGHBORS_MAX} neighbors"));
     }
-    let connected = connected(interfaces);
+    let connected = connected_of(interfaces, vrf);
     let mut seen = BTreeSet::new();
-    for neighbor in &bgp.neighbor {
-        let at = format!("bgp neighbor {:?}", neighbor.address);
+    for neighbor in neighbors {
+        let at = format!("{at} neighbor {:?}", neighbor.address);
         let address: IpAddr = neighbor
             .address
             .parse()
@@ -100,7 +146,7 @@ pub(crate) fn check(
             return Err(format!("{at}: given twice"));
         }
         check_as(&at, "remote-as", neighbor.remote_as)?;
-        if is_own(address, interfaces) {
+        if is_own(address, interfaces, vrf) {
             return Err(format!("{at}: it is one of the router's addresses"));
         }
         // A unicast address a session can be set up to; a neighbor off the links
@@ -139,7 +185,7 @@ pub(crate) fn check(
         });
         if not_a_host {
             return Err(format!(
-                "{at}: is the network or broadcast address of a subnet of the default VRF"
+                "{at}: is the network or broadcast address of a subnet of the VRF {vrf}"
             ));
         }
         match neighbor.description.as_slice() {
@@ -158,7 +204,7 @@ pub(crate) fn check(
             _ => return Err(format!("{at}: description takes at most one text")),
         }
     }
-    Ok(Some(bgp))
+    Ok(())
 }
 
 fn check_as(at: &str, what: &str, asn: u32) -> Result<(), String> {
@@ -182,9 +228,9 @@ fn has_control(text: &str) -> bool {
     text.chars().any(char::is_control)
 }
 
-/// Whether `address` is one of the router's own.
-fn is_own(address: IpAddr, interfaces: &[InterfaceConfig]) -> bool {
-    interfaces.iter().any(|i| {
+/// Whether `address` is one of the router's own in `vrf`.
+fn is_own(address: IpAddr, interfaces: &[InterfaceConfig], vrf: &str) -> bool {
+    interfaces.iter().filter(|i| i.vrf == vrf).any(|i| {
         i.ipv4.is_some_and(|(a, _)| IpAddr::V4(a) == address)
             || i.ipv6.iter().any(|&(a, _)| IpAddr::V6(a) == address)
     })
@@ -194,10 +240,15 @@ fn is_own(address: IpAddr, interfaces: &[InterfaceConfig]) -> bool {
 /// default VRF (a PPPoE session's address is found at run time, so it has none
 /// here).
 pub fn connected(interfaces: &[InterfaceConfig]) -> Vec<Connected> {
+    connected_of(interfaces, DEFAULT_VRF)
+}
+
+/// The same of the interfaces of `vrf`.
+fn connected_of(interfaces: &[InterfaceConfig], vrf: &str) -> Vec<Connected> {
     let mut out = Vec::new();
     for interface in interfaces
         .iter()
-        .filter(|i| i.enabled && i.vrf == DEFAULT_VRF && i.pppoe.is_none())
+        .filter(|i| i.enabled && i.vrf == vrf && i.pppoe.is_none())
     {
         let prefixes = interface
             .ipv4
