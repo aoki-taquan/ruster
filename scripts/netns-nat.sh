@@ -2,7 +2,8 @@
 # NAPT and the firewall on real Linux. The router translates the LAN to its WAN
 # address; its firewall lets ICMP and TCP from the LAN out (and their replies in),
 # and drops the rest, such as UDP. Two TCP ports and a UDP port of the WAN address
-# are forwarded to the LAN host; the firewall lets in one TCP port and the UDP port.
+# are forwarded to the LAN host; the firewall lets in one TCP port, the other from
+# one outside address only, and the UDP port.
 #
 #   lan (192.0.2.10) -- [r-lan | router | r-wan 198.51.100.1] -- wan (198.51.100.10)
 #
@@ -85,7 +86,7 @@ port = 8443
 to = "192.0.2.10"
 to-port = 2223
 
-# No firewall rule lets this one in.
+# The firewall lets only one outside address in to this one.
 [[nat.forward]]
 protocol = "tcp"
 port = 8444
@@ -111,6 +112,14 @@ protocol = "udp"
 ingress = "r-wan"
 destination = "192.0.2.10/32"
 destination-ports = "5353"
+
+[[firewall]]
+action = "accept"
+protocol = "tcp"
+ingress = "r-wan"
+source = "198.51.100.99/32"
+destination = "192.0.2.10/32"
+destination-ports = "2222"
 
 [[firewall]]
 action = "accept"
@@ -206,7 +215,7 @@ fi
 nsx "$lan" python3 -c '
 import socket
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("192.0.2.10", 2222)); s.listen(4); s.settimeout(15)
+s.bind(("192.0.2.10", 2222)); s.listen(4); s.settimeout(60)
 while True: s.accept()[0].close()
 ' >/dev/null 2>"$work/lan-server.log" &
 pids+=("$!")
@@ -261,17 +270,23 @@ echo "ok: the WAN host reaches the LAN host through the forwarded TCP port"
 seen=$(nsx "$lan" python3 -c "$ask" 8443) || fail "TCP from the LAN to the forwarded port"
 [[ "$seen" == 198.51.100.1 ]] || fail "the LAN host saw itself as $seen"
 echo "ok: the LAN reaches the forwarded port at the WAN address"
-# A forwarded port still needs the firewall's leave: the SYN is dropped. (Were the
-# port not forwarded, the router's kernel would refuse the connection at once.)
-seen=$(nsx "$wan" python3 -c '
-import socket
+# A forwarded port still needs the firewall's leave. Port 8444 is forwarded, and a
+# rule lets one outside address in: from it the connection opens, from the WAN
+# host's own address the SYN is dropped.
+nsx "$wan" ip addr add 198.51.100.99/24 dev h0
+try='
+import socket, sys
 try:
-    socket.create_connection(("198.51.100.1", 8444), timeout=2); print("open")
+    socket.create_connection(("198.51.100.1", 8444), timeout=2, source_address=(sys.argv[1], 0))
+    print("open")
 except socket.timeout:
     print("dropped")
 except OSError:
-    print("refused")')
-[[ "$seen" == dropped ]] || fail "TCP to the forwarded port no rule accepts: $seen"
+    print("refused")'
+seen=$(nsx "$wan" python3 -c "$try" 198.51.100.99)
+[[ "$seen" == open ]] || fail "TCP to the second forwarded port from the address a rule accepts: $seen"
+seen=$(nsx "$wan" python3 -c "$try" 198.51.100.10)
+[[ "$seen" == dropped ]] || fail "TCP to the second forwarded port from an address no rule accepts: $seen"
 echo "ok: the firewall still judges a forwarded port"
 
 nsx "$lan" python3 -c '

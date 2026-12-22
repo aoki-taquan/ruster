@@ -1739,8 +1739,14 @@ pub(crate) fn build(
     firewall.sort_by_key(|rule| rule.id());
     let nat = match (nat_entry, nat_mappings.first()) {
         (Some(entry), _) => nat(entry, &nat_mappings, &active, &bindings[0])?,
-        (None, Some((index, _, _))) => {
-            return Err(format!("nat mapping {index}: the tables have no nat"))
+        // Rows left from before a resync go when it ends.
+        (None, Some(_)) if nat_mappings.iter().all(|(_, _, stale)| *stale) => None,
+        (None, Some(_)) => {
+            let index = nat_mappings
+                .iter()
+                .find(|(_, _, stale)| !stale)
+                .map_or(0, |(index, _, _)| *index);
+            return Err(format!("nat mapping {index}: the tables have no nat"));
         }
         (None, None) => None,
     };
