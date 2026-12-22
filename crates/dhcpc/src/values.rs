@@ -156,10 +156,23 @@ pub fn route4(vrf: &str, interface: &str, lease: Option<&client4::Lease>) -> Cha
     let key = default_key(vrf, Ipv4Addr::UNSPECIFIED.into());
     let router = lease.and_then(|lease| {
         let subnet = network(lease.address.into(), lease.prefix_len);
+        // Not the subnet's own address or its broadcast address (RFC 1122 section
+        // 3.2.1.3; a /31 has neither, RFC 3021).
+        let mask = u32::MAX
+            .checked_shr(u32::from(lease.prefix_len))
+            .unwrap_or(0);
+        let host = |r: Ipv4Addr| {
+            let bits = u32::from(r) & mask;
+            lease.prefix_len >= 31 || (bits != 0 && bits != mask)
+        };
         lease
             .routers
             .iter()
-            .find(|r| network((**r).into(), lease.prefix_len) == subnet && **r != lease.address)
+            .find(|r| {
+                network((**r).into(), lease.prefix_len) == subnet
+                    && **r != lease.address
+                    && host(**r)
+            })
             .copied()
     });
     match router {
