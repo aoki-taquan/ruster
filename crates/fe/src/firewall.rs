@@ -4,8 +4,10 @@
 //! Every accepted table change makes a new firewall publication for the new tables,
 //! even with no rules, so the flow states can carry across it: core keeps the flows
 //! the new rules and routes still allow and drops the others (see
-//! `FirewallRuntime::preflight_reconcile_carrying`). The states are allocated once,
-//! when the first rule arrives, and kept for the life of the process.
+//! `FirewallRuntime::preflight_reconcile_carrying`). The states are allocated when
+//! the first rule arrives, and kept for the life of the process; when they cannot
+//! move to new rules (which does not happen in practice), the new rules start with
+//! new, empty ones.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
