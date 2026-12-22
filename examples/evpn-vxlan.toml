@@ -1,0 +1,40 @@
+# EVPN: 離れた2つの拠点のL2を、VXLANとBGP EVPNでつなぐ（片方のルータの設定）
+#
+#   ホスト -- p1 [このルータ] wan 10.0.0.1 ---- 10.0.0.2 [相手のルータ] p1 -- ホスト
+#
+# 相手のVTEPとMACアドレスはBGPで学ぶので、vxlanのremoteは書かない。
+# 相手のルータは、macと、10.0.0.1と10.0.0.2を入れ替えたほかは同じ設定にする。
+#
+# 直すところ: p1とwanのmac（デバイスのMACに合わせる）、wanのアドレス、AS番号、VNI。
+# 動かすもの: ruster.targetのほかに ruster-bird と bird-rs（EVPNはFRRでは使えない）。
+# ruster.env: RUSTER_RIBD_SOURCES="confd:1 bird:20:65000"
+#
+# firewallの規則が無いので、このルータは来た通信を全部通す。閉じた網で使う。
+
+routing-daemon = "bird-rs"
+
+[[interface]]
+name = "p1"
+mac = "02:00:00:00:00:01"
+
+[[interface]]
+name = "wan"
+mac = "02:00:00:00:00:02"
+ipv4 = "10.0.0.1/24"
+
+[[interface]]
+name = "vx100"
+vxlan = { vni = 100, local = "10.0.0.1" }
+
+# ブリッジは、メンバーより後に書く
+[[interface]]
+name = "br100"
+bridge = { members = ["p1", "vx100"] }
+
+[bgp]
+as = 65000
+
+[[bgp.neighbor]]
+address = "10.0.0.2"
+remote-as = 65000
+evpn = true
