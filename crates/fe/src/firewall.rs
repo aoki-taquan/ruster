@@ -60,6 +60,30 @@ pub(crate) struct Firewall {
 }
 
 impl Firewall {
+    /// Whether the tables in use have firewall rules.
+    pub(crate) fn has_rules(&self) -> bool {
+        self.current.rules
+    }
+
+    /// What the firewall counted since it was made (with the FE, or when the
+    /// first rules came), and the flow states it holds and has room for.
+    pub(crate) fn counts(&self) -> [(&'static str, u64); 10] {
+        let counters = self.runtime.counters();
+        let states = self.runtime.occupancy();
+        [
+            ("allowed-new", counters.allowed_new),
+            ("allowed-established", counters.allowed_established),
+            ("denied-by-rule", counters.denied_by_rule),
+            ("denied-default", counters.denied_default),
+            ("invalid-packets", counters.invalid_packets),
+            ("state-full", counters.state_full),
+            ("states-expired", counters.states_expired),
+            ("states-revoked", counters.states_revoked),
+            ("states", states.occupied() as u64),
+            ("states-capacity", states.capacity() as u64),
+        ]
+    }
+
     /// Moves `firewall` to `next`, made for the tables whose default VRF is
     /// `next_snapshot`; `current_snapshot` is that of the tables in use. Nothing is
     /// allocated until a publication has rules; then `states` flow states.

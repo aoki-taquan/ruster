@@ -6042,3 +6042,64 @@ fn the_counts_of_every_worker_are_shown_as_one() {
         "{counts:?}"
     );
 }
+
+/// With firewall rules, what the firewall counted and the flow states it holds
+/// are shown, zeros included; without rules there is no such line.
+#[test]
+fn the_firewall_s_counts_are_shown_while_it_has_rules() {
+    let mut bench = Bench::new();
+    let (mut config, _routes) = configure(&mut bench);
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    bench.patch(
+        &mut neighbors,
+        &[
+            neighbor("wan", GATEWAY, GATEWAY_MAC),
+            neighbor("lan", [192, 0, 2, 10], HOST_MAC),
+        ],
+    );
+    let firewall = |bench: &mut Bench| -> std::collections::BTreeMap<String, u64> {
+        bench.now += 2_000;
+        bench.fe.step(bench.now);
+        shown_counts(bench)
+            .into_iter()
+            .filter(|((group, _), _)| group == "firewall")
+            .map(|((_, name), count)| (name, count))
+            .collect()
+    };
+    assert!(firewall(&mut bench).is_empty(), "no rules, no firewall");
+    let code = bench.patch(&mut config, &[accept_udp_from_lan(10)]);
+    assert_eq!(code, Code::CHANGED);
+    let counts = firewall(&mut bench);
+    assert_eq!(counts.len(), 10, "{counts:?}");
+    assert_eq!(counts["allowed-new"], 0);
+    assert_eq!(counts["states"], 0);
+    assert!(counts["states-capacity"] > 0);
+
+    // Unsolicited from outside: no rule accepts it. Then out and back.
+    assert!(through(&mut bench, 1, udp_reply_to_host()).is_none());
+    assert!(through(&mut bench, 0, udp_from_host(INTERNET)).is_some());
+    assert!(through(&mut bench, 1, udp_reply_to_host()).is_some());
+    let counts = firewall(&mut bench);
+    assert_eq!(counts["denied-default"], 1, "{counts:?}");
+    assert_eq!(counts["allowed-new"], 1, "{counts:?}");
+    assert_eq!(counts["allowed-established"], 1, "{counts:?}");
+    assert_eq!(counts["states"], 1, "{counts:?}");
+    // The packet the firewall denied is also among the drops, by its reason.
+    let drops = shown_counts(&mut bench);
+    assert_eq!(
+        drops.get(&("drop".to_owned(), "FIREWALL_DEFAULT_DENIED".to_owned())),
+        Some(&1),
+        "{drops:?}"
+    );
+    // Without rules again the lines go; with rules again the counts go on.
+    let rule = Key::FirewallRule {
+        vrf: "default".into(),
+        id: 10,
+    };
+    let code = bench.patch(&mut config, &[Change::delete(rule)]);
+    assert_eq!(code, Code::CHANGED);
+    assert!(firewall(&mut bench).is_empty());
+    let code = bench.patch(&mut config, &[accept_udp_from_lan(10)]);
+    assert_eq!(code, Code::CHANGED);
+    assert_eq!(firewall(&mut bench).len(), 10);
+}
