@@ -99,13 +99,21 @@ pub(crate) fn with_delegated(base: &Config, sources: &Sources) -> Config {
         }
     }
     if let Some(dns) = &base.dns {
-        for name in &dns.upstream_from {
-            for server in sources.dns(name) {
-                // A link-local server needs an interface Unbound is not told.
-                let link_local = matches!(server, IpAddr::V6(a) if a.is_unicast_link_local());
-                if !link_local && !out.dns_found.contains(server) {
-                    out.dns_found.push(*server);
+        let found = |out: &mut Vec<IpAddr>, servers: &[IpAddr]| {
+            for server in crate::source::usable_dns(servers) {
+                if !out.contains(&server) {
+                    out.push(server);
                 }
+            }
+        };
+        for name in &dns.upstream_from {
+            found(&mut out.dns_found, sources.dns(name));
+        }
+        // With none now, those the sources last had: the resolver keeps asking
+        // them (and is not started again) until a source finds servers anew.
+        if out.dns_found.is_empty() {
+            for name in &dns.upstream_from {
+                found(&mut out.dns_found, sources.dns_last(name));
             }
         }
     }

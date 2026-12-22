@@ -156,6 +156,8 @@ struct Source {
     /// When each value runs out. A value of the server's store without one has run
     /// out and is not used.
     until: BTreeMap<Key, u64>,
+    /// The DNS servers it last had, kept when it has none any more.
+    last_dns: Vec<IpAddr>,
 }
 
 /// The table server's hook for one source.
@@ -252,6 +254,16 @@ fn unicast_v6(address: Ipv6Addr) -> bool {
         || address.is_unicast_link_local())
 }
 
+/// Of a source's DNS servers, those a resolver can be given: a link-local one needs
+/// an interface it is not told.
+pub(crate) fn usable_dns(servers: &[IpAddr]) -> Vec<IpAddr> {
+    servers
+        .iter()
+        .copied()
+        .filter(|a| !matches!(a, IpAddr::V6(a) if a.is_unicast_link_local()))
+        .collect()
+}
+
 /// confd's sources and the values they sent.
 #[derive(Default)]
 pub(crate) struct Sources {
@@ -289,6 +301,7 @@ impl Sources {
                     spec: spec.clone(),
                     server: Server::new(),
                     until: BTreeMap::new(),
+                    last_dns: Vec::new(),
                 },
             });
         }
@@ -330,11 +343,26 @@ impl Sources {
             let before = source.until.len();
             source.until.retain(|_, until| *until > now);
             changed |= source.until.len() != before;
+
             if let Some(next) = source.until.values().min() {
                 progress = progress.and(Progress {
                     busy: false,
                     wake_at: Some(*next),
                 });
+            }
+        }
+        // The servers each source last had. One that has none while another has
+        // some forgets its own: what is kept is what was in use when the last of
+        // them went, not what a source lost long before.
+        let live: Vec<Vec<IpAddr>> = self
+            .sources
+            .iter()
+            .map(|s| usable_dns(self.dns(&s.spec.name)))
+            .collect();
+        let any = live.iter().any(|servers| !servers.is_empty());
+        for (source, servers) in self.sources.iter_mut().zip(live) {
+            if !servers.is_empty() || any {
+                source.last_dns = servers;
             }
         }
         if let Some(waiting) = &mut self.waiting_since {
@@ -419,6 +447,16 @@ impl Sources {
             Some(Value::SourceDns { servers, .. }) => servers,
             _ => &[],
         }
+    }
+
+    /// The DNS servers the source `name` last had, also after it lost them (its
+    /// lease or session ended, or its process stopped): none before it sent any
+    /// since confd started or the source was configured.
+    pub(crate) fn dns_last(&self, name: &str) -> &[IpAddr] {
+        self.sources
+            .iter()
+            .find(|s| s.spec.name == name)
+            .map_or(&[], |s| &s.last_dns)
     }
 
     /// The IPv4 address and prefix length the source `name` has now.
