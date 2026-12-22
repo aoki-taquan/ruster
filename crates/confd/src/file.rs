@@ -33,9 +33,8 @@
 //!   VRF, to the AFTR at `remote`; the outer packets are routed in the default VRF.
 //!   Its MTU is at most 1460 (1500 less the IPv6 header), and at run time at most
 //!   what the link below carries less 40, so the outer packets are not fragmented
-//!   (RFC 6333 5.3 lets the B4 fragment them instead). Section 5.7: the lock form
-//!   gives the first such tunnel of a VRF with no IPv4 address the B4's, so that
-//!   ICMP errors can be sent into it.
+//!   (RFC 6333 5.3 lets the B4 fragment them instead). The B4's own IPv4 address
+//!   (section 5.7) is the lock form's to give (`ruster_config`).
 //! - RFC 7597 (MAP-E), the CE: `[map-e]` derives the shared IPv4 address and the
 //!   PSID from the EA bits of the delegated prefix (section 5.2), the CE's IPv6
 //!   address from them (section 6, interface ID `0:IPv4:PSID` on the delegated

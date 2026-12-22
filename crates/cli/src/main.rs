@@ -380,6 +380,24 @@ fn check(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The text of the configuration file at `path`, checked here first: one confd
+/// would refuse, or one too large for it to take (it would only close the
+/// connection), is not sent.
+fn sendable(path: &str) -> Result<String, String> {
+    // What goes around the file in the request.
+    const AROUND: usize = 1024;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let most = ruster_confd::apply::LIMIT - AROUND;
+    if text.len() > most {
+        return Err(format!(
+            "{path}: {} bytes; confd takes a file of at most {most}",
+            text.len()
+        ));
+    }
+    ruster_confd::file::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+    Ok(text)
+}
+
 /// Prints the lock form of a `ruster.toml` (or of a lock form, which is then
 /// checked).
 fn resolve(path: &str) -> Result<(), String> {
@@ -405,8 +423,7 @@ fn apply(run_dir: &Path, args: &[String]) -> Result<(), String> {
         },
         _ => return Err(USAGE.into()),
     };
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    ruster_confd::file::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+    let text = sendable(path)?;
     match minutes {
         None => commit(run_dir, path, &["config"], text.as_bytes()),
         Some(minutes) => commit(
@@ -475,8 +492,7 @@ fn versions(run_dir: &Path) -> Result<(), String> {
 
 /// Prints what applying the file would change, without applying it.
 fn diff(run_dir: &Path, path: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    ruster_confd::file::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+    let text = sendable(path)?;
     let socket = run_dir.join(socket::CONFD_CONFIG);
     let (code, payload) = request(&socket, |c| Ok(c.post(&["diff"], text.as_bytes())))?;
     let said = String::from_utf8_lossy(&payload);
