@@ -1320,3 +1320,281 @@ fn a_deliberately_valid_zero_tcp_checksum_field_is_accepted() {
     .unwrap();
     assert!(tcp_checksum_valid(&io.pop_tx().unwrap().bytes));
 }
+
+const SYN: u8 = 0x02;
+const SYN_ACK: u8 = 0x12;
+const ACK: u8 = 0x10;
+
+fn segment(
+    source: Ipv4Address,
+    destination: Ipv4Address,
+    sport: u16,
+    dport: u16,
+    flags: u8,
+) -> Vec<u8> {
+    let mut frame = tcp_frame(
+        source,
+        destination,
+        sport,
+        dport,
+        64,
+        0x4000,
+        flags,
+        &[],
+        &[],
+        &[],
+    );
+    if source == HOST2 {
+        frame[0..6].copy_from_slice(&LAN_MAC.0);
+    }
+    frame
+}
+
+fn ports_of(frame: &[u8]) -> (u16, u16) {
+    (
+        u16::from_be_bytes(frame[34..36].try_into().unwrap()),
+        u16::from_be_bytes(frame[36..38].try_into().unwrap()),
+    )
+}
+
+fn statics(mappings: &[(Ipv4Address, u16, u16)]) -> ruster_core::Nat44StaticMappings {
+    let mappings: Vec<_> = mappings
+        .iter()
+        .map(
+            |&(internal_address, internal_port, external_port)| ruster_core::Nat44StaticMapping {
+                internal_address,
+                internal_port,
+                external_port,
+            },
+        )
+        .collect();
+    ruster_core::Nat44StaticMappings::new(&mappings).unwrap()
+}
+
+/// A static mapping (port forwarding): its external port, here outside the pool,
+/// reaches the internal endpoint from an outside endpoint the host never sent to,
+/// whatever the segment is, and the host's own segments leave from that port. No
+/// mapping or session is kept.
+#[test]
+fn a_static_mapping_is_open_to_every_outside_endpoint_and_gives_its_host_the_port() {
+    let (routes, interfaces, neighbors, bindings) = topology();
+    let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings).unwrap();
+    let config = config(&snapshot, 40_000, 40_010);
+    let mut mappings = [Nat44TcpMappingSlot::default(); 2];
+    let mut sessions = [Nat44TcpSessionSlot::default(); 4];
+    let mut nat = support::tcp_runtime(config, &mut mappings, &mut sessions);
+    let mut io = SimIo::new();
+    let run = |io: &mut SimIo, nat: &mut _, ingress, frame: Vec<u8>, now| {
+        io.inject(ingress, frame);
+        io.run_nat44_tcp_once(
+            1,
+            &snapshot,
+            &config,
+            Some(nat),
+            MonotonicMillis(now),
+            &mut NoTrace,
+        )
+        .unwrap()
+    };
+
+    // Without the static mapping the port is outside the pool: not NAT's.
+    let syn = segment(REMOTE1, PUBLIC, 9_999, 443, SYN);
+    let report = run(&mut io, &mut nat, WAN, syn.clone(), 0);
+    assert_eq!(report.tx_requested, 0);
+    assert_eq!(nat.counters().inbound_translated, 0);
+    while io.pop_recycled().is_some() {}
+
+    nat.install_static_mappings(statics(&[(HOST, 8_443, 443)]))
+        .unwrap();
+    // A SYN, and a segment of a connection the NAT has not seen begin.
+    for (packet, remote, port) in [
+        (syn, REMOTE1, 9_999),
+        (segment(REMOTE2, PUBLIC, 7_000, 443, ACK), REMOTE2, 7_000),
+    ] {
+        let report = run(&mut io, &mut nat, WAN, packet, 0);
+        assert_eq!((report.tx_requested, report.dropped), (1, 0));
+        let inbound = io.pop_tx().unwrap();
+        assert_eq!(inbound.egress, LAN);
+        assert_eq!(&inbound.bytes[0..6], &HOST_MAC.0);
+        assert_eq!(&inbound.bytes[26..30], &remote.octets());
+        assert_eq!(&inbound.bytes[30..34], &HOST.octets());
+        assert_eq!(ports_of(&inbound.bytes), (port, 8_443));
+        assert_eq!(ipv4_header_checksum(&inbound.bytes[14..34]), 0);
+        assert!(tcp_checksum_valid(&inbound.bytes));
+    }
+
+    // The host answers, and opens a connection of its own, from the same port.
+    for (flags, remote, port) in [(SYN_ACK, REMOTE1, 9_999), (SYN, REMOTE2, 80)] {
+        let packet = segment(HOST, remote, 8_443, port, flags);
+        let report = run(&mut io, &mut nat, LAN, packet, 1);
+        assert_eq!((report.tx_requested, report.dropped), (1, 0));
+        let out = io.pop_tx().unwrap();
+        assert_eq!(out.egress, WAN);
+        assert_eq!(&out.bytes[26..30], &PUBLIC.octets());
+        assert_eq!(ports_of(&out.bytes), (443, port));
+        assert_eq!(ipv4_header_checksum(&out.bytes[14..34]), 0);
+        assert!(tcp_checksum_valid(&out.bytes));
+    }
+    assert_eq!(nat.counters().inbound_translated, 2);
+    assert_eq!(nat.counters().outbound_translated, 2);
+    assert_eq!(nat.occupancy().mappings.occupied(), 0);
+    assert_eq!(nat.occupancy().sessions.occupied(), 0);
+
+    // Another port of the same host is an ordinary mapping.
+    let report = run(
+        &mut io,
+        &mut nat,
+        LAN,
+        segment(HOST, REMOTE1, 40_003, 443, SYN),
+        2,
+    );
+    assert_eq!(report.tx_requested, 1);
+    assert_eq!(ports_of(&io.pop_tx().unwrap().bytes), (40_003, 443));
+    assert_eq!(nat.occupancy().mappings.occupied(), 1);
+
+    // Taken away, the port is the router's again.
+    nat.install_static_mappings(ruster_core::Nat44StaticMappings::EMPTY)
+        .unwrap();
+    let report = run(
+        &mut io,
+        &mut nat,
+        WAN,
+        segment(REMOTE2, PUBLIC, 1, 443, SYN),
+        3,
+    );
+    assert_eq!(report.tx_requested, 0);
+}
+
+/// A static mapping's external port inside the pool is given to no other
+/// endpoint: not by port preservation, and not when it is the last one free.
+#[test]
+fn the_port_of_a_static_mapping_is_given_to_no_other_endpoint() {
+    let (routes, interfaces, neighbors, bindings) = topology();
+    let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings).unwrap();
+    let config = config(&snapshot, 40_000, 40_001);
+    let mut mappings = [Nat44TcpMappingSlot::default(); 4];
+    let mut sessions = [Nat44TcpSessionSlot::default(); 4];
+    let mut nat = support::tcp_runtime(config, &mut mappings, &mut sessions);
+    nat.install_static_mappings(statics(&[(HOST, 1_234, 40_000)]))
+        .unwrap();
+    let mut io = SimIo::new();
+    let run = |io: &mut SimIo, nat: &mut _, ingress, frame: Vec<u8>| {
+        io.inject(ingress, frame);
+        io.run_nat44_tcp_once(
+            1,
+            &snapshot,
+            &config,
+            Some(nat),
+            MonotonicMillis(0),
+            &mut NoTrace,
+        )
+        .unwrap()
+    };
+    // Port preservation would give HOST2 its own port 40000.
+    let report = run(
+        &mut io,
+        &mut nat,
+        LAN,
+        segment(HOST2, REMOTE1, 40_000, 9, SYN),
+    );
+    assert_eq!(report.tx_requested, 1);
+    assert_eq!(ports_of(&io.pop_tx().unwrap().bytes), (40_001, 9));
+    // Nothing is left for a third endpoint.
+    let third = segment(HOST2, REMOTE1, 7, 9, SYN);
+    let report = run(&mut io, &mut nat, LAN, third.clone());
+    assert_eq!(report.tx_requested, 0);
+    assert_drop(&mut io, DropReason::Nat44TcpPortExhausted, &third);
+    // The static mapping's own endpoint still has it.
+    let report = run(
+        &mut io,
+        &mut nat,
+        LAN,
+        segment(HOST, REMOTE1, 1_234, 9, SYN),
+    );
+    assert_eq!(report.tx_requested, 1);
+    assert_eq!(ports_of(&io.pop_tx().unwrap().bytes), (40_000, 9));
+    let report = run(
+        &mut io,
+        &mut nat,
+        WAN,
+        segment(REMOTE2, PUBLIC, 5, 40_000, SYN),
+    );
+    assert_eq!(report.tx_requested, 1);
+    let inbound = io.pop_tx().unwrap();
+    assert_eq!(&inbound.bytes[30..34], &HOST.octets());
+    assert_eq!(ports_of(&inbound.bytes), (5, 1_234));
+}
+
+/// A static mapping is not put in while a mapping holds its external port, live
+/// or expired: the caller flushes first.
+#[test]
+fn a_static_mapping_is_refused_until_the_mapping_that_holds_its_port_is_flushed() {
+    let (routes, interfaces, neighbors, bindings) = topology();
+    let snapshot = ForwardingSnapshot::new(&routes, &interfaces, &neighbors, &bindings).unwrap();
+    let config = config(&snapshot, 40_000, 40_001);
+    let mut mappings = [Nat44TcpMappingSlot::default(); 4];
+    let mut sessions = [Nat44TcpSessionSlot::default(); 4];
+    let mut nat = support::tcp_runtime(config, &mut mappings, &mut sessions);
+    let mut io = SimIo::new();
+    let run = |io: &mut SimIo, nat: &mut _, ingress, frame: Vec<u8>, now| {
+        io.inject(ingress, frame);
+        io.run_nat44_tcp_once(
+            1,
+            &snapshot,
+            &config,
+            Some(nat),
+            MonotonicMillis(now),
+            &mut NoTrace,
+        )
+        .unwrap()
+    };
+    let report = run(
+        &mut io,
+        &mut nat,
+        LAN,
+        segment(HOST2, REMOTE1, 40_000, 9, SYN),
+        0,
+    );
+    assert_eq!(report.tx_requested, 1);
+    assert_eq!(ports_of(&io.pop_tx().unwrap().bytes), (40_000, 9));
+
+    let wanted = statics(&[(HOST, 1_234, 40_000)]);
+    let refused = Err(ruster_core::StateCarryConflict::StaticMapping);
+    assert_eq!(nat.install_static_mappings(wanted), refused);
+    assert!(nat.static_mappings().is_empty());
+    // Expired, it still owns the port.
+    let expired = NAT44_TCP_DEFAULT_IDLE_TTL_MS;
+    let late = segment(REMOTE1, PUBLIC, 9, 40_000, SYN_ACK);
+    let report = run(&mut io, &mut nat, WAN, late, expired);
+    assert_eq!(report.tx_requested, 0);
+    while io.pop_recycled().is_some() {}
+    assert_eq!(nat.install_static_mappings(wanted), refused);
+
+    nat.reconcile(
+        config,
+        ruster_core::Nat44TcpHashKey::new(0x1111_2222_3333_4444, 0x5555_6666_7777_8888).unwrap(),
+    )
+    .unwrap();
+    nat.install_static_mappings(wanted).unwrap();
+    let report = run(
+        &mut io,
+        &mut nat,
+        WAN,
+        segment(REMOTE1, PUBLIC, 9, 40_000, SYN),
+        expired,
+    );
+    assert_eq!(report.tx_requested, 1);
+    let inbound = io.pop_tx().unwrap();
+    assert_eq!(&inbound.bytes[30..34], &HOST.octets());
+    assert_eq!(ports_of(&inbound.bytes), (9, 1_234));
+    // The endpoint that had the port comes back to another one.
+    let report = run(
+        &mut io,
+        &mut nat,
+        LAN,
+        segment(HOST2, REMOTE1, 40_000, 9, SYN),
+        expired,
+    );
+    assert_eq!(report.tx_requested, 1);
+    assert_eq!(ports_of(&io.pop_tx().unwrap().bytes), (40_001, 9));
+}

@@ -1903,3 +1903,50 @@ fn errors_about_a_static_udp_mapping_are_translated_both_ways() {
     );
     assert_eq!(world.udp.counters().mappings_created, 0);
 }
+
+/// The same for TCP, with no mapping or session to go by.
+#[test]
+fn errors_about_a_static_tcp_mapping_are_translated_both_ways() {
+    const SERVICE: u16 = 8_443;
+    let mut world = World::new(false);
+    let fixed = ruster_core::Nat44StaticMappings::new(&[ruster_core::Nat44StaticMapping {
+        internal_address: H1,
+        internal_port: P1,
+        external_port: SERVICE,
+    }])
+    .unwrap();
+    world.tcp.install_static_mappings(fixed).unwrap();
+
+    // In first: the host says the port is unreachable.
+    let (sent, delivered) = world.reply(SERVICE, true);
+    assert_eq!(&delivered[30..34], &H1.octets());
+    assert_eq!(&delivered[36..38], &P1.to_be_bytes());
+    let error = icmp_error(H1, REMOTE, 3, 3, &delivered);
+    world.run(LAN, error.clone());
+    assert_translated(
+        &mut world,
+        &error,
+        WAN,
+        GW_MAC,
+        PUBLIC,
+        REMOTE,
+        &after_one_hop(&sent),
+    );
+
+    // Out: a router on the way reports about the host's segment.
+    let original = tcp_frame(H1, REMOTE, P1, 443, SYN);
+    let outbound = world.establish(H1, P1, true);
+    assert_eq!(public_source_port(&outbound), SERVICE);
+    let error = icmp_error(ROUTER, PUBLIC, 3, 1, &outbound);
+    world.run(WAN, error.clone());
+    assert_translated(
+        &mut world,
+        &error,
+        LAN,
+        H1_MAC,
+        ROUTER,
+        H1,
+        &after_one_hop(&original),
+    );
+    assert_eq!(world.tcp.counters().mappings_created, 0);
+}

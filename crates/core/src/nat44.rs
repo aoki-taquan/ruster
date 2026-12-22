@@ -29,7 +29,7 @@
 //! - No Destination Unreachable code 13 when a mapping cannot be made (RFC 5508
 //!   REQ-8); the packet is dropped.
 //! - ICMP query filtering is address-dependent whatever the UDP and TCP filtering.
-//! - An ICMP error about a packet of a static UDP mapping (`nat44_static`) is
+//! - An ICMP error about a packet of a static mapping (`nat44_static`) is
 //!   translated without a flow to check it against: the mapping keeps none.
 
 use std::{
@@ -124,6 +124,7 @@ const _: () =
 const UDP_INDEX_NONE: u32 = u32::MAX;
 /// The mapping index of a plan made from a static mapping: no slot.
 const UDP_INDEX_FIXED: u32 = u32::MAX - 1;
+const TCP_INDEX_FIXED: u32 = u32::MAX - 1;
 const TCP_INDEX_NONE: u32 = u32::MAX;
 static NEXT_UDP_RUNTIME_IDENTITY: AtomicU64 = AtomicU64::new(1);
 
@@ -8062,6 +8063,11 @@ pub(crate) struct Nat44TcpOutboundPlan {
 }
 
 impl Nat44TcpOutboundPlan {
+    /// A plan made from a static mapping: its commit changes no slot.
+    const fn is_fixed(self) -> bool {
+        self.mapping_index == TCP_INDEX_FIXED
+    }
+
     const fn mapping_index(self) -> usize {
         self.mapping_index as usize
     }
@@ -8148,6 +8154,11 @@ pub(crate) enum Nat44TcpCommitError {
 }
 
 impl Nat44TcpInboundPlan {
+    /// A plan made from a static mapping: its commit changes no slot.
+    const fn is_fixed(self) -> bool {
+        self.mapping_index == usize::MAX
+    }
+
     pub(crate) const fn internal_address(self) -> Ipv4Address {
         self.mapping.internal_address
     }
@@ -8633,6 +8644,8 @@ pub struct Nat44TcpRuntime<'a> {
     /// (RFC 5382 REQ-4); empty unless
     /// [`Nat44TcpRuntime::with_unsolicited_syn_holds`] supplied slots.
     syn_holds: SynHoldTable<'a>,
+    /// The static mappings, asked before the mappings above.
+    statics: crate::Nat44StaticMappings,
     #[cfg(test)]
     mapping_liveness_checks: Cell<usize>,
     #[cfg(test)]
@@ -8756,6 +8769,7 @@ impl<'a> Nat44TcpRuntime<'a> {
             external_inbound_occupancy: OccupancyCounter::default(),
             reuse_lists: TcpReuseLists::FLUSHED,
             syn_holds: SynHoldTable::empty(),
+            statics: crate::Nat44StaticMappings::EMPTY,
             #[cfg(test)]
             mapping_liveness_checks: Cell::new(0),
             #[cfg(test)]
@@ -8846,6 +8860,39 @@ impl<'a> Nat44TcpRuntime<'a> {
     #[must_use]
     pub const fn counters(&self) -> Nat44TcpCounters {
         self.counters
+    }
+
+    /// The static mappings in use.
+    #[must_use]
+    pub const fn static_mappings(&self) -> &crate::Nat44StaticMappings {
+        &self.statics
+    }
+
+    /// Puts `statics` in place of the static mappings in use. The mappings and
+    /// sessions the runtime holds stay. The caller puts them in again after the
+    /// inside interface or the public address changes: a reconcile keeps them.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::StateCarryConflict::StaticMapping`], with nothing changed, when
+    /// a mapping holds the external port of one of `statics`, live or expired
+    /// (an expired one would be given its port back by the reuse of its slot):
+    /// the caller flushes the runtime first ([`Self::reconcile`]).
+    pub fn install_static_mappings(
+        &mut self,
+        statics: crate::Nat44StaticMappings,
+    ) -> Result<(), crate::StateCarryConflict> {
+        for fixed in statics.iter() {
+            match self.port_owners.owner(fixed.external_port) {
+                Ok(None) | Err(PortOwnerError::PortOutOfRange) => {}
+                // An error here is a broken index: flushing mends it.
+                Ok(Some(_)) | Err(_) => return Err(crate::StateCarryConflict::StaticMapping),
+            }
+        }
+        self.statics = statics;
+        // No plan made before this is committed after it.
+        self.state_revision = self.state_revision.saturating_add(1);
+        Ok(())
     }
 
     #[must_use]
@@ -9379,6 +9426,33 @@ impl<'a> Nat44TcpRuntime<'a> {
         if self.state_revision == u128::MAX {
             return Err(Nat44TcpPlanError::StateRevisionExhausted);
         }
+        // A static mapping keeps no session: every segment of its endpoint
+        // leaves from its port.
+        if let Some(fixed) = self
+            .statics
+            .by_internal_endpoint(internal_address, internal_port)
+        {
+            return Ok(Nat44TcpOutboundPlan {
+                authority: self.fixed_plan_authority(now_ms),
+                mapping_index: TCP_INDEX_FIXED,
+                mapping: Nat44TcpMappingSlot {
+                    internal_address,
+                    internal_port,
+                    public_port: fixed.external_port,
+                    ..Nat44TcpMappingSlot::default()
+                },
+                session_index: TCP_INDEX_NONE,
+                session: Nat44TcpSessionSlot::default(),
+                mapping_created: false,
+                mapping_expired: false,
+                session_created: false,
+                session_expired: false,
+                displaced_port_mapping_index: TCP_INDEX_NONE,
+                host_session_reclaim: TCP_INDEX_NONE,
+                session_recount: false,
+                prepared: PreparedNat44TcpOutboundCommit::EMPTY,
+            });
+        }
         let initial_syn = segment.is_initial_syn();
         let exact_mapping = self.find_mapping(internal_address, internal_port)?;
         if let Some((mapping_index, mut mapping)) =
@@ -9791,6 +9865,25 @@ impl<'a> Nat44TcpRuntime<'a> {
         if self.state_revision == u128::MAX {
             return Err(Nat44TcpPlanError::StateRevisionExhausted);
         }
+        // A static mapping is open to every outside endpoint and keeps no
+        // session.
+        if let Some(fixed) = self.statics.by_external_port(public_port) {
+            return Ok(Nat44TcpInboundPlan {
+                authority: self.fixed_plan_authority(now_ms),
+                mapping_index: usize::MAX,
+                mapping: Nat44TcpMappingSlot {
+                    internal_address: fixed.internal_address,
+                    internal_port: fixed.internal_port,
+                    public_port,
+                    ..Nat44TcpMappingSlot::default()
+                },
+                session_index: usize::MAX,
+                session: Nat44TcpSessionSlot::default(),
+                session_created: false,
+                session_expired: false,
+                prepared: PreparedNat44TcpSessionLink::EMPTY,
+            });
+        }
         let initial_syn = segment.is_initial_syn();
         let Some((mapping_index, mut mapping)) =
             self.mapping_for_public_port(public_port, now_ms)?
@@ -10092,6 +10185,9 @@ impl<'a> Nat44TcpRuntime<'a> {
         plan: Nat44TcpOutboundPlan,
         now_ms: u64,
     ) -> Result<(), Nat44TcpCommitError> {
+        if plan.is_fixed() {
+            return self.validate_fixed_commit_authority(plan.authority, now_ms);
+        }
         self.validate_commit_authority(
             plan.authority,
             plan.mapping_index(),
@@ -10177,6 +10273,15 @@ impl<'a> Nat44TcpRuntime<'a> {
         now_ms: u64,
         hairpin: bool,
     ) {
+        if plan.is_fixed() {
+            self.watermark_ms = Some(now_ms);
+            self.state_revision = plan.authority.state_revision + 1;
+            if !hairpin {
+                self.counters.outbound_translated =
+                    self.counters.outbound_translated.saturating_add(1);
+            }
+            return;
+        }
         let host_assignment = if plan.mapping_created {
             self.host_assignment(plan.mapping_index(), plan.mapping.internal_address)
                 .expect("prevalidated host assignment")
@@ -10410,6 +10515,9 @@ impl<'a> Nat44TcpRuntime<'a> {
         plan: Nat44TcpInboundPlan,
         now_ms: u64,
     ) -> Result<(), Nat44TcpCommitError> {
+        if plan.is_fixed() {
+            return self.validate_fixed_commit_authority(plan.authority, now_ms);
+        }
         self.validate_commit_authority(
             plan.authority,
             plan.mapping_index,
@@ -10448,6 +10556,18 @@ impl<'a> Nat44TcpRuntime<'a> {
         now_ms: u64,
         hairpin: bool,
     ) {
+        if plan.is_fixed() {
+            self.watermark_ms = Some(now_ms);
+            self.state_revision = plan.authority.state_revision + 1;
+            if hairpin {
+                self.counters.hairpin_translated =
+                    self.counters.hairpin_translated.saturating_add(1);
+            } else {
+                self.counters.inbound_translated =
+                    self.counters.inbound_translated.saturating_add(1);
+            }
+            return;
+        }
         self.apply_session_link(plan.prepared);
         self.record_session_commit(
             plan.session_index,
@@ -10808,6 +10928,33 @@ impl<'a> Nat44TcpRuntime<'a> {
         }
     }
 
+    /// The authority of a plan made from a static mapping.
+    const fn fixed_plan_authority(&self, planned_now_ms: u64) -> Nat44TcpPlanAuthority {
+        Nat44TcpPlanAuthority {
+            runtime_epoch: self.runtime_epoch,
+            state_revision: self.state_revision,
+            watermark_ms: self.watermark_ms,
+            planned_now_ms,
+        }
+    }
+
+    /// As [`Self::validate_commit_authority`] for a plan made from a static
+    /// mapping, which names no slot.
+    fn validate_fixed_commit_authority(
+        &self,
+        authority: Nat44TcpPlanAuthority,
+        now_ms: u64,
+    ) -> Result<(), Nat44TcpCommitError> {
+        if authority.runtime_epoch != self.runtime_epoch
+            || authority.state_revision != self.state_revision
+            || authority.watermark_ms != self.watermark_ms
+            || authority.planned_now_ms != now_ms
+        {
+            return Err(Nat44TcpCommitError::StalePlan);
+        }
+        Ok(())
+    }
+
     fn validate_commit_authority(
         &self,
         authority: Nat44TcpPlanAuthority,
@@ -10895,7 +11042,8 @@ impl<'a> Nat44TcpRuntime<'a> {
         public_port: u16,
         now_ms: u64,
     ) -> Result<bool, Nat44TcpPlanError> {
-        Ok(self.mapping_for_public_port(public_port, now_ms)?.is_some())
+        Ok(self.statics.reserves(public_port)
+            || self.mapping_for_public_port(public_port, now_ms)?.is_some())
     }
 
     pub(crate) fn inspect_icmpv4(
@@ -10910,6 +11058,12 @@ impl<'a> Nat44TcpRuntime<'a> {
             .is_some_and(|watermark| now_ms < watermark)
         {
             return Err(Nat44TcpPlanError::ClockRegression);
+        }
+        if let Some(fixed) = self.statics.by_external_port(public_port) {
+            return Ok(Nat44TcpIcmpv4Lookup {
+                internal_address: fixed.internal_address,
+                internal_port: fixed.internal_port,
+            });
         }
         let Some((mapping_index, mapping)) = self.mapping_for_public_port(public_port, now_ms)?
         else {
@@ -10947,6 +11101,12 @@ impl<'a> Nat44TcpRuntime<'a> {
         now_ms: u64,
     ) -> Result<u16, Nat44TcpPlanError> {
         self.check_now_read_only(now_ms)?;
+        if let Some(fixed) = self
+            .statics
+            .by_internal_endpoint(internal_address, internal_port)
+        {
+            return Ok(fixed.external_port);
+        }
         let Some((mapping_index, mapping)) = self.find_mapping(internal_address, internal_port)?
         else {
             return Err(Nat44TcpPlanError::MappingMiss);
@@ -11218,6 +11378,10 @@ impl<'a> Nat44TcpRuntime<'a> {
         #[cfg(test)]
         self.port_owner_probes
             .set(self.port_owner_probes.get().saturating_add(1));
+        // A static mapping's port is given to no mapping.
+        if self.statics.reserves(port) {
+            return Ok(None);
+        }
         let owner = self
             .port_owners
             .owner(port)
@@ -11831,7 +11995,7 @@ impl<'a> Nat44TcpRuntime<'a> {
     ///    [`NAT44_PORT_TAKEOVER_PROBES`] keyed pseudorandom pool ports, else
     ///    the port of the expired activity head.
     ///
-    /// `None` only when every port has a live owner.
+    /// `None` only when every port has a live owner or is a static mapping's.
     fn allocate_port(
         &self,
         internal_address: Ipv4Address,
@@ -11850,11 +12014,17 @@ impl<'a> Nat44TcpRuntime<'a> {
             }
         }
         let key = self.port_selection_key();
-        if let Some(port) = self
-            .port_owners
-            .first_unowned_port_from(key.search_start(internal_address, internal_port))
-        {
-            return self.select_port(port, now_ms);
+        // The first unowned port from the keyed start that is no static
+        // mapping's: one more search for each static mapping passed over.
+        let mut start = key.search_start(internal_address, internal_port);
+        for _ in 0..=self.statics.len() {
+            let Some(port) = self.port_owners.first_unowned_port_from(start) else {
+                break;
+            };
+            if !self.statics.reserves(port) {
+                return self.select_port(port, now_ms);
+            }
+            start = self.config.ports.index(port).map_or(0, |offset| offset + 1);
         }
         // Every port has an owner: keyed probes for an expired owner, then
         // the port of the expired activity head, if any.
