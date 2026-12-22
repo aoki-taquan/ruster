@@ -684,8 +684,8 @@ pub(crate) fn complete<S: crate::PacketSlot, T: TraceSink>(
     trace: &mut T,
 ) -> Completed {
     let ingress = packet.ingress();
-    // Decided in another VRF: the firewall's rules are the default VRF's, so such a
-    // packet does not go through them (as for IPv4).
+    // Decided in another VRF: what leaves through the default VRF's interfaces is
+    // judged by the default VRF's firewall as one of its own (as for IPv4).
     let foreign = snapshot.authority() != firewall.outer.authority();
     let FirewallService {
         outer,
@@ -699,9 +699,6 @@ pub(crate) fn complete<S: crate::PacketSlot, T: TraceSink>(
             return Ok(());
         }
         match config {
-            // Into the default VRF's interfaces from another VRF while the default
-            // VRF has a firewall: dropped rather than let past it.
-            Some(_) if foreign => Err(crate::DropReason::VrfLeakIntoServices),
             Some(config) => crate::forwarding::require_firewall_runtime(outer, config, runtime)
                 .and_then(|runtime| {
                     crate::firewall6::check(

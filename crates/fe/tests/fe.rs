@@ -1275,6 +1275,186 @@ fn ipv6_is_not_forwarded_while_the_firewall_is_on() {
     assert!(!send(&mut bench));
 }
 
+/// IPv6 that red leaks into the default VRF (red's `lookup-vrf`) is judged by the
+/// default VRF's firewall like the default VRF's own: what a rule accepts goes out
+/// and its replies come back, and what no rule accepts is dropped. The flow goes
+/// when red's lookup is removed.
+#[test]
+fn ipv6_leaked_into_the_default_vrf_is_judged_by_its_firewall() {
+    let mut bench = Bench::new();
+    let mut config = bench.connect(writers::CONFIG);
+    let red_lan = Change::set(
+        Key::Interface { name: "lan".into() },
+        Value::Interface {
+            enabled: true,
+            mac: LAN_MAC,
+            mtu: 1500,
+            vrf: "red".into(),
+            vlan: None,
+            tunnel: None,
+            pppoe: None,
+        },
+    );
+    let address6 = |interface: &str, address: &str| {
+        Change::set(
+            Key::Address {
+                interface: interface.into(),
+                address: ip6(address),
+            },
+            Value::Address { prefix_len: 64 },
+        )
+    };
+    // The default VRF's rules name no other VRF's interface: by red's addresses.
+    let udp_from_red = Change::set(
+        Key::FirewallRule {
+            vrf: "default".into(),
+            id: 1,
+        },
+        Value::FirewallRule(ruster_proto::table::FirewallRule {
+            ingress: None,
+            egress: None,
+            source: (ip6("2001:db8:1::"), 64),
+            destination: (ip6("::"), 0),
+            protocol: ruster_proto::table::Protocol::Udp,
+            source_ports: (0, 65_535),
+            destination_ports: (0, 65_535),
+            action: ruster_proto::table::FirewallAction::Accept,
+        }),
+    );
+    assert_eq!(
+        bench.patch(
+            &mut config,
+            &[
+                red_lan,
+                iface("wan", WAN_MAC),
+                address6("lan", "2001:db8:1::1"),
+                address6("wan", "fe80::2"),
+                udp_from_red,
+            ],
+        ),
+        Code::CHANGED
+    );
+    let mut routes = bench.connect(writers::ROUTE);
+    let route6 = |vrf: &str, prefix: &str, len: u8, action: RouteAction| {
+        Change::set(
+            Key::Route {
+                vrf: vrf.into(),
+                prefix: ip6(prefix),
+                len,
+            },
+            Value::Route(action),
+        )
+    };
+    let forward = |interface: &str, via: Option<&str>| {
+        RouteAction::Forward(vec![NextHop {
+            interface: interface.into(),
+            address: via.map(ip6),
+        }])
+    };
+    assert_eq!(
+        bench.patch(
+            &mut routes,
+            &[
+                route6("default", "::", 0, forward("wan", Some("fe80::1"))),
+                route6("default", "2001:db8:1::", 64, forward("lan", None)),
+                route6("red", "::", 0, RouteAction::LookupVrf("default".into())),
+            ],
+        ),
+        Code::CHANGED
+    );
+    let neighbor6 = |interface: &str, address: &str, mac: [u8; 6]| {
+        Change::set(
+            Key::Neighbor {
+                interface: interface.into(),
+                address: ip6(address),
+            },
+            Value::Neighbor { mac },
+        )
+    };
+    let mut neighbors = bench.connect(writers::NEIGHBOR);
+    assert_eq!(
+        bench.patch(
+            &mut neighbors,
+            &[
+                neighbor6("wan", "fe80::1", GATEWAY_MAC),
+                neighbor6("lan", "2001:db8:1::10", HOST_MAC),
+            ]
+        ),
+        Code::CHANGED
+    );
+    let send = |bench: &mut Bench, ingress: u16, frame: Vec<u8>| {
+        bench.fe.io_mut().inject(IfId(ingress), frame);
+        bench.fe.step(bench.now);
+        bench.fe.io_mut().pop_tx().map(|tx| tx.egress)
+    };
+    // UDP 1000 to 2000 with no checksum check here: the firewall reads the ports.
+    let udp = [0x03, 0xe8, 0x07, 0xd0, 0, 8, 0, 0];
+    // The reply, from the far host to red's.
+    let reply = |source: &str, payload: &[u8], next_header: u8| {
+        let mut frame = ipv6_frame(WAN_MAC, "2001:db8:1::10", next_header, payload);
+        frame[6..12].copy_from_slice(&GATEWAY_MAC);
+        frame[22..38].copy_from_slice(&ip6_octets(source));
+        frame
+    };
+    let udp_back = [0x07, 0xd0, 0x03, 0xe8, 0, 8, 0, 0];
+    assert_eq!(
+        send(&mut bench, 1, reply("2001:db8:99::7", &udp_back, 17)),
+        None,
+        "nothing comes in before red's flow"
+    );
+    assert_eq!(
+        send(
+            &mut bench,
+            0,
+            ipv6_frame(LAN_MAC, "2001:db8:99::7", 17, &udp)
+        ),
+        Some(IfId(1)),
+        "red's UDP, which a rule accepts, leaks out"
+    );
+    assert_eq!(
+        send(&mut bench, 1, reply("2001:db8:99::7", &udp_back, 17)),
+        Some(IfId(0)),
+        "its reply comes back"
+    );
+    assert_eq!(
+        send(&mut bench, 1, reply("2001:db8:99::8", &udp_back, 17)),
+        None,
+        "another host's does not"
+    );
+    // TCP SYN from red: no rule accepts it.
+    let mut syn = [0_u8; 20];
+    syn[0..4].copy_from_slice(&[0x03, 0xe8, 0x00, 0x50]);
+    syn[12] = 0x50;
+    syn[13] = 0x02;
+    assert_eq!(
+        send(
+            &mut bench,
+            0,
+            ipv6_frame(LAN_MAC, "2001:db8:99::7", 6, &syn)
+        ),
+        None,
+        "red's TCP, which no rule accepts, is dropped"
+    );
+
+    // Red's lookup into the default VRF is removed: the leaked flow goes with it.
+    assert_eq!(
+        bench.patch(
+            &mut routes,
+            &[Change::delete(Key::Route {
+                vrf: "red".into(),
+                prefix: ip6("::"),
+                len: 0,
+            })]
+        ),
+        Code::CHANGED
+    );
+    assert_eq!(
+        send(&mut bench, 1, reply("2001:db8:99::7", &udp_back, 17)),
+        None,
+        "the leaked flow is gone"
+    );
+}
+
 fn nat(first_port: u16, last_port: u16) -> Change {
     Change::set(
         Key::Nat {
